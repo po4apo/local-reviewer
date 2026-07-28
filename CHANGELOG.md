@@ -6,6 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This p
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] - 2026-07-28
+
 ### Added
 
 - Per-file agent reply system (`tmp/agent-replies/<commentId>.json`)
@@ -50,5 +54,5 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This p
 ## Versioning
 
 - **Patch** (`0.1.1`): bug fixes, defensive code, test improvements
-- **Minor** (`0.2.0`): new user-facing features (new commands, new output formats, UI additions)
-- **Major** (`1.0.0`): breaking changes to session format, output format, or command names
+- **Minor** (`0.2.0`): new user-facing features (commands, output formats, UI)
+- **Major** (`1.0.0`): breaking changes to session format, output format, or commands
