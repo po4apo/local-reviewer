@@ -1,0 +1,173 @@
+{
+  "name": "local-reviewer",
+  "displayName": "Local Reviewer",
+  "description": "Local code review with inline comments — export to AI agents",
+  "version": "0.0.2",
+  "publisher": "local-reviewer",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:.git"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "local-reviewer.startReview",
+        "title": "Start Review",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.newReview",
+        "title": "New Review (Discard & Restart)",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.submitReview",
+        "title": "Submit Review (Copy to Clipboard)",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.exportReview",
+        "title": "Export Review to File",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.nextChangedFile",
+        "title": "Next Changed File",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.saveComment",
+        "title": "Save Comment",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.editComment",
+        "title": "Edit",
+        "category": "Local Reviewer",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "local-reviewer.saveEditedComment",
+        "title": "Save",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.cancelEdit",
+        "title": "Cancel",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.deleteComment",
+        "title": "Delete",
+        "category": "Local Reviewer",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "local-reviewer.copySingleComment",
+        "title": "Copy Comment",
+        "category": "Local Reviewer",
+        "icon": "$(copy)"
+      }
+    ],
+    "menus": {
+      "comments/commentThread/context": [
+        {
+          "command": "local-reviewer.saveComment",
+          "group": "inline@1",
+          "when": "!commentIsEmpty"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "local-reviewer.copySingleComment",
+          "group": "inline@1",
+          "when": "comment =~ /local-reviewer-comment/"
+        },
+        {
+          "command": "local-reviewer.editComment",
+          "group": "inline@2",
+          "when": "comment =~ /local-reviewer-comment/ && commentThread =~ /local-reviewer-thread/"
+        },
+        {
+          "command": "local-reviewer.deleteComment",
+          "group": "inline@3",
+          "when": "comment =~ /local-reviewer-comment/"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "local-reviewer.saveEditedComment",
+          "group": "inline@1",
+          "when": "comment =~ /local-reviewer-comment/"
+        },
+        {
+          "command": "local-reviewer.cancelEdit",
+          "group": "inline@2",
+          "when": "comment =~ /local-reviewer-comment/"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "local-reviewer.saveComment",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.editComment",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.saveEditedComment",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.cancelEdit",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.deleteComment",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "local-reviewer.nextChangedFile",
+        "key": "alt+]",
+        "mac": "alt+]"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./tsconfig.json",
+    "watch": "tsc -watch -p ./tsconfig.json",
+    "pretest": "npm run compile",
+    "test": "node ./out/test/runTests.js",
+    "lint": "eslint src --ext ts",
+    "package": "npx vsce package --no-dependencies --allow-missing-repository",
+    "install-ext": "npm run package && code --install-extension local-reviewer-$(node -p \"require('./package.json').version\").vsix",
+    "release:patch": "npm version patch && npm run install-ext",
+    "release:minor": "npm version minor && npm run install-ext",
+    "release:major": "npm version major && npm run install-ext"
+  },
+  "devDependencies": {
+    "@types/glob": "^8.1.0",
+    "@types/mocha": "^10.0.7",
+    "@types/node": "^20.14.0",
+    "@types/sinon": "^17.0.3",
+    "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.9.2",
+    "glob": "^10.5.0",
+    "mocha": "^10.7.3",
+    "sinon": "^18.0.0",
+    "typescript": "^5.5.0"
+  }
+}

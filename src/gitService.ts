@@ -1,0 +1,231 @@
+import * as vscode from "vscode";
+import type { ReviewScope, CommitInfo } from "./models";
+
+// ─── VS Code built-in git extension types (minimal subset we need) ───────────
+
+interface GitExtension {
+  getAPI(version: 1): GitAPI;
+}
+
+interface GitAPI {
+  readonly repositories: GitRepository[];
+}
+
+interface GitRepository {
+  readonly rootUri: vscode.Uri;
+  diff(cached?: boolean): Promise<string>;
+  diffWithHEAD(path?: string): Promise<string | unknown[]>;
+  diffBetween(ref1: string, ref2: string): Promise<unknown[]>;
+  diffBetween(ref1: string, ref2: string, path: string): Promise<string>;
+  getMergeBase(ref1: string, ref2: string): Promise<string | undefined>;
+  show(ref: string, path: string): Promise<string>;
+  log(options?: {
+    range?: string;
+    maxEntries?: number;
+  }): Promise<Array<{ hash: string; message: string }>>;
+  getBranches(query: { remote?: boolean }): Promise<Array<{ name?: string }>>;
+  state: {
+    HEAD: { name?: string; upstream?: { name: string } } | undefined;
+    refs: Array<{ name?: string; type: number }>;
+  };
+}
+
+// ─── Public interface ─────────────────────────────────────────────────────────
+
+export interface GitService {
+  /** Root URI of the workspace git repo */
+  readonly rootUri: vscode.Uri;
+
+  /** List of local branch names */
+  getBranches(): Promise<string[]>;
+
+  /** Currently checked-out branch name */
+  getCurrentBranch(): Promise<string>;
+
+  /** Default base branch (main or master) */
+  getBaseBranch(): Promise<string>;
+
+  /** Commits between base..HEAD as CommitInfo[] */
+  getCommits(base: string): Promise<CommitInfo[]>;
+
+  /** Raw unified diff for the given scope */
+  getRawDiff(scope: ReviewScope): Promise<string>;
+
+  /** List of changed file paths for the given scope */
+  getChangedFiles(scope: ReviewScope): Promise<string[]>;
+
+  /** File content at a given ref (uses git show ref:path) */
+  getFileAtRef(ref: string, filePath: string): Promise<string>;
+
+  /** Merge base between two refs */
+  getMergeBase(ref1: string, ref2: string): Promise<string>;
+}
+
+// ─── Implementation ───────────────────────────────────────────────────────────
+
+export class VsCodeGitService implements GitService {
+  constructor(private readonly repo: GitRepository) {}
+
+  get rootUri(): vscode.Uri {
+    return this.repo.rootUri;
+  }
+
+  async getBranches(): Promise<string[]> {
+    const refs = await this.repo.getBranches({ remote: false });
+    return refs.map((r) => r.name ?? "").filter(Boolean);
+  }
+
+  async getCurrentBranch(): Promise<string> {
+    return this.repo.state.HEAD?.name ?? "HEAD";
+  }
+
+  async getBaseBranch(): Promise<string> {
+    const branches = await this.getBranches();
+    if (branches.includes("main")) {
+      return "main";
+    }
+    if (branches.includes("master")) {
+      return "master";
+    }
+    return branches[0] ?? "main";
+  }
+
+  async getCommits(base: string): Promise<CommitInfo[]> {
+    const current = await this.getCurrentBranch();
+    const entries = await this.repo.log({
+      range: `${base}..${current}`,
+      maxEntries: 100,
+    });
+    return entries.map((e) => ({
+      sha: e.hash,
+      shortSha: e.hash.slice(0, 7),
+      label: `${e.hash.slice(0, 7)} ${e.message.split("\n")[0]}`,
+    }));
+  }
+
+  async getRawDiff(scope: ReviewScope): Promise<string> {
+    // staged and uncommitted return raw diff strings directly — no per-file loop needed
+    if (scope.kind === "staged") {
+      return this.repo.diff(true);
+    }
+    if (scope.kind === "uncommitted") {
+      return this.repo.diff(false);
+    }
+
+    // For ref-based scopes: diffBetween(ref1,ref2) returns Change[], not a string.
+    // Fetch per-file diffs and join with headers so extractDiffSnippet can parse them.
+    const changedFiles = await this.getChangedFiles(scope);
+    if (changedFiles.length === 0) {
+      return "";
+    }
+
+    switch (scope.kind) {
+      case "all_changes": {
+        const base = await this.getBaseBranch();
+        const mergeBase = await this.getMergeBase(base, "HEAD");
+        return this._buildRawDiff(mergeBase, "HEAD", changedFiles);
+      }
+      case "commit":
+        return this._buildRawDiff(`${scope.sha}^`, scope.sha, changedFiles);
+      case "base_branch": {
+        const mergeBase = await this.getMergeBase(scope.branch, "HEAD");
+        return this._buildRawDiff(mergeBase, "HEAD", changedFiles);
+      }
+    }
+  }
+
+  private async _buildRawDiff(
+    ref1: string,
+    ref2: string,
+    files: string[],
+  ): Promise<string> {
+    const absoluteRoot = this.repo.rootUri.fsPath;
+    const perFile = await Promise.all(
+      files.map(async (f) => {
+        try {
+          const absPath = `${absoluteRoot}/${f}`;
+          const fileDiff = await this.repo.diffBetween(ref1, ref2, absPath);
+          // fileDiff is the hunk text only — prefix with git diff header so
+          // extractDiffSnippet can find the file by name
+          return fileDiff ? `--- a/${f}\n+++ b/${f}\n${fileDiff}` : "";
+        } catch {
+          return "";
+        }
+      }),
+    );
+    return perFile.filter(Boolean).join("\n");
+  }
+
+  async getChangedFiles(scope: ReviewScope): Promise<string[]> {
+    const changes = await this._getChanges(scope);
+    return changes.map((c: unknown) => {
+      const change = c as { uri: vscode.Uri; originalUri: vscode.Uri };
+      return vscode.workspace.asRelativePath(change.uri, false);
+    });
+  }
+
+  private async _getChanges(scope: ReviewScope): Promise<unknown[]> {
+    switch (scope.kind) {
+      case "staged":
+        return this.repo.diff(true) as unknown as unknown[];
+      case "uncommitted":
+        return this.repo.diff(false) as unknown as unknown[];
+      case "all_changes": {
+        const base = await this.getBaseBranch();
+        const mergeBase = await this.getMergeBase(base, "HEAD");
+        return this.repo.diffBetween(mergeBase, "HEAD");
+      }
+      case "commit":
+        return this.repo.diffBetween(`${scope.sha}^`, scope.sha);
+      case "base_branch": {
+        const mergeBase = await this.getMergeBase(scope.branch, "HEAD");
+        return this.repo.diffBetween(mergeBase, "HEAD");
+      }
+    }
+  }
+
+  async getFileAtRef(ref: string, filePath: string): Promise<string> {
+    const absolutePath = vscode.Uri.joinPath(
+      this.repo.rootUri,
+      filePath,
+    ).fsPath;
+    try {
+      return await this.repo.show(ref, absolutePath);
+    } catch {
+      return "";
+    }
+  }
+
+  async getMergeBase(ref1: string, ref2: string): Promise<string> {
+    const base = await this.repo.getMergeBase(ref1, ref2);
+    return base ?? ref1;
+  }
+}
+
+// ─── Factory ──────────────────────────────────────────────────────────────────
+
+/**
+ * Gets the VsCodeGitService for the first workspace folder's repo.
+ * Returns undefined if the git extension is unavailable or no repo is open.
+ */
+export async function getGitService(): Promise<GitService | undefined> {
+  const gitExt = vscode.extensions.getExtension<GitExtension>("vscode.git");
+  if (!gitExt) {
+    return undefined;
+  }
+
+  await gitExt.activate();
+  const api = gitExt.exports.getAPI(1);
+
+  // Wait briefly for repo to be detected (mirrors GitHub PR extension pattern)
+  if (api.repositories.length === 0) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+  }
+
+  const repo = api.repositories[0];
+  if (!repo) {
+    return undefined;
+  }
+
+  return new VsCodeGitService(repo);
+}

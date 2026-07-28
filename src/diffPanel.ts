@@ -1,0 +1,485 @@
+import * as vscode from "vscode";
+import * as path from "path";
+import type { GitService } from "./gitService";
+import type { ReviewScope, ReviewSession, ReviewComment } from "./models";
+
+// ─── URI scheme for serving git blob content ──────────────────────────────────
+
+const SCHEME = "local-reviewer-git";
+
+export function buildGitUri(ref: string, filePath: string): vscode.Uri {
+  return vscode.Uri.from({
+    scheme: SCHEME,
+    path: `/${encodeURIComponent(ref)}/${filePath}`,
+  });
+}
+
+function parseGitUri(
+  uri: vscode.Uri,
+): { ref: string; filePath: string } | null {
+  if (uri.scheme !== SCHEME) {
+    return null;
+  }
+  const [, encodedRef, ...rest] = uri.path.split("/");
+  if (!encodedRef) {
+    return null;
+  }
+  return { ref: decodeURIComponent(encodedRef), filePath: rest.join("/") };
+}
+
+// ─── URI helpers ─────────────────────────────────────────────────────────────
+
+/**
+ * Resolves a workspace-relative file path from a URI.
+ * Handles both:
+ *   - file:// URIs (new/right side of diff) — uses asRelativePath
+ *   - local-reviewer-git:// URIs (old/left side) — parses the encoded path
+ */
+export function resolveFilePathFromUri(
+  uri: vscode.Uri,
+  _rootUri: vscode.Uri,
+): string {
+  if (uri.scheme === SCHEME) {
+    const parsed = parseGitUri(uri);
+    return parsed?.filePath ?? "";
+  }
+  return vscode.workspace.asRelativePath(uri, false);
+}
+
+export class GitContentProvider implements vscode.TextDocumentContentProvider {
+  private readonly _onDidChange = new vscode.EventEmitter<vscode.Uri>();
+  readonly onDidChange = this._onDidChange.event;
+
+  constructor(private readonly gitSvc: GitService) {}
+
+  async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+    const parsed = parseGitUri(uri);
+    if (!parsed) {
+      return "";
+    }
+    return this.gitSvc.getFileAtRef(parsed.ref, parsed.filePath);
+  }
+
+  dispose(): void {
+    this._onDidChange.dispose();
+  }
+}
+
+// ─── Scope → old ref resolution ──────────────────────────────────────────────
+
+export async function resolveOldRef(
+  scope: ReviewScope,
+  gitSvc: GitService,
+): Promise<string> {
+  switch (scope.kind) {
+    case "staged":
+      return "HEAD";
+    case "uncommitted":
+      return "HEAD";
+    case "all_changes": {
+      const base = await gitSvc.getBaseBranch();
+      return gitSvc.getMergeBase(base, "HEAD");
+    }
+    case "commit":
+      return `${scope.sha}^`;
+    case "base_branch":
+      return gitSvc.getMergeBase(scope.branch, "HEAD");
+  }
+}
+
+// ─── Diff snippet extraction ──────────────────────────────────────────────────
+
+/**
+ * Extracts 3 lines of context around a given line number from a raw unified diff.
+ * Returns the relevant +/- lines for that file and line range.
+ */
+export function extractDiffSnippet(
+  rawDiff: string,
+  filePath: string,
+  lineNumber: number,
+): string {
+  const lines = rawDiff.split("\n");
+  const fileHeader = lines.findIndex(
+    (l) =>
+      l.startsWith("--- ") && (l.includes(filePath) || l.endsWith("/dev/null")),
+  );
+  if (fileHeader === -1) {
+    return "";
+  }
+
+  // Collect lines from this file's diff section
+  const diffLines: string[] = [];
+  let newLine = 0;
+  let inHunk = false;
+
+  for (let i = fileHeader; i < lines.length; i++) {
+    const l = lines[i];
+    if (i > fileHeader && l.startsWith("--- ")) {
+      break;
+    } // next file
+    if (l.startsWith("@@")) {
+      const m = l.match(/@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (m) {
+        newLine = parseInt(m[1], 10) - 1;
+        inHunk = true;
+      }
+      continue;
+    }
+    if (!inHunk) {
+      continue;
+    }
+    if (l.startsWith("+")) {
+      newLine++;
+    } else if (!l.startsWith("-")) {
+      newLine++;
+    } // context line
+
+    // Collect 3 lines before and after the target line
+    const dist = Math.abs(newLine - 1 - lineNumber);
+    if (
+      dist <= 3 &&
+      (l.startsWith("+") || l.startsWith("-") || l.startsWith(" "))
+    ) {
+      diffLines.push(l);
+    }
+  }
+
+  return diffLines.slice(0, 7).join("\n");
+}
+
+// ─── DiffPanel ────────────────────────────────────────────────────────────────
+
+export class DiffPanel implements vscode.Disposable {
+  private _disposables: vscode.Disposable[] = [];
+  private _commentController: vscode.CommentController;
+  private _threads: Map<string, vscode.CommentThread> = new Map();
+  // Maps comment thread → comment id (for delete/copy from menu)
+  private _threadToCommentId: Map<vscode.CommentThread, string> = new Map();
+  private _openedFiles: string[] = [];
+  // Stores [oldUri, newUri] per file so goToNextFile can open the diff
+  private _diffUris: Map<string, [vscode.Uri, vscode.Uri]> = new Map();
+  // Cached raw diff for snippet extraction
+  private _rawDiff = "";
+
+  constructor(
+    readonly gitSvc: GitService, // public so extension.ts can access it
+    _contentProvider: GitContentProvider,
+  ) {
+    this._commentController = vscode.comments.createCommentController(
+      "local-reviewer",
+      "Local Reviewer",
+    );
+
+    // Allow commenting on ALL lines — changed and unchanged
+    this._commentController.commentingRangeProvider = {
+      provideCommentingRanges(
+        document: vscode.TextDocument,
+        _token: vscode.CancellationToken,
+      ): vscode.Range[] {
+        if (document.uri.scheme !== SCHEME && document.uri.scheme !== "file") {
+          return [];
+        }
+        const lineCount = document.lineCount;
+        return [new vscode.Range(0, 0, Math.max(lineCount - 1, 0), 0)];
+      },
+    };
+
+    this._disposables.push(this._commentController);
+  }
+
+  get openedFiles(): ReadonlyArray<string> {
+    return this._openedFiles;
+  }
+  get rawDiff(): string {
+    return this._rawDiff;
+  }
+  get commentController(): vscode.CommentController {
+    return this._commentController;
+  }
+
+  /** Returns the comment id for a given thread, or undefined. */
+  getCommentIdForThread(thread: vscode.CommentThread): string | undefined {
+    return this._threadToCommentId.get(thread);
+  }
+
+  async openDiffEditors(scope: ReviewScope): Promise<void> {
+    const [changedFiles, oldRef] = await Promise.all([
+      this.gitSvc.getChangedFiles(scope),
+      resolveOldRef(scope, this.gitSvc),
+    ]);
+
+    this._openedFiles = changedFiles;
+    this._diffUris.clear();
+
+    // Cache raw diff for snippet extraction
+    this._rawDiff = await this.gitSvc.getRawDiff(scope);
+
+    // Show progress while opening potentially many files
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: "Local Reviewer: Opening diff editors…",
+        cancellable: false,
+      },
+      async (progress) => {
+        for (let i = 0; i < changedFiles.length; i++) {
+          const filePath = changedFiles[i];
+          progress.report({
+            message: `${filePath} (${i + 1}/${changedFiles.length})`,
+          });
+          const oldUri = buildGitUri(oldRef, filePath);
+          const newUri = vscode.Uri.joinPath(this.gitSvc.rootUri, filePath);
+          this._diffUris.set(filePath, [oldUri, newUri]);
+          await vscode.commands.executeCommand(
+            "vscode.diff",
+            oldUri,
+            newUri,
+            `${path.basename(filePath)} (Review)`,
+          );
+        }
+      },
+    );
+  }
+
+  attachCommentThreads(session: ReviewSession): void {
+    this.clearThreads();
+    for (const comment of session.comments) {
+      this._createThread(comment);
+    }
+  }
+
+  private _createThread(comment: ReviewComment): void {
+    // Anchor to the new (right) side URI in the diff, or fall back to workspace file
+    const diffEntry = this._diffUris.get(comment.filePath);
+    const uri = diffEntry
+      ? diffEntry[1]
+      : vscode.Uri.joinPath(this.gitSvc.rootUri, comment.filePath);
+    const position = new vscode.Position(comment.lineNumber, 0);
+    const range = new vscode.Range(position, position);
+
+    const thread = this._commentController.createCommentThread(uri, range, [
+      {
+        body: new vscode.MarkdownString(escapeMarkdown(comment.text)),
+        mode: vscode.CommentMode.Preview,
+        author: { name: "Reviewer" },
+        contextValue: `local-reviewer-comment::${comment.id}`,
+        timestamp: new Date(comment.createdAt),
+      },
+    ]);
+
+    thread.label = `@Reviewer`;
+    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+    thread.contextValue = "local-reviewer-thread";
+    thread.canReply = false;
+
+    this._threads.set(comment.id, thread);
+    this._threadToCommentId.set(thread, comment.id);
+  }
+
+  /**
+   * Seals a thread that VS Code created when the user clicked a line.
+   * Instead of disposing + recreating, we mutate thread.comments in place
+   * (same pattern as the GitHub PR extension) so the thread stays anchored
+   * to the exact location the user clicked.
+   */
+  sealThread(thread: vscode.CommentThread, comment: ReviewComment): void {
+    const vsComment: vscode.Comment = {
+      body: new vscode.MarkdownString(escapeMarkdown(comment.text)),
+      mode: vscode.CommentMode.Preview,
+      author: { name: "Reviewer" },
+      contextValue: `local-reviewer-comment::${comment.id}`,
+      timestamp: new Date(comment.createdAt),
+    };
+    thread.comments = [vsComment];
+    thread.label = `@Reviewer`;
+    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+    thread.contextValue = "local-reviewer-thread";
+    thread.canReply = false; // single comment per thread — no replies
+
+    this._threads.set(comment.id, thread);
+    this._threadToCommentId.set(thread, comment.id);
+  }
+
+  removeThread(commentId: string): void {
+    const thread = this._threads.get(commentId);
+    if (thread) {
+      this._threadToCommentId.delete(thread);
+      thread.dispose();
+      this._threads.delete(commentId);
+    }
+  }
+
+  clearThreads(): void {
+    for (const thread of this._threads.values()) {
+      this._threadToCommentId.delete(thread);
+      thread.dispose();
+    }
+    this._threads.clear();
+  }
+
+  /** Cycles through diff editors (not plain files). */
+  async goToNextFile(): Promise<void> {
+    if (this._openedFiles.length === 0) {
+      vscode.window.showInformationMessage(
+        'No review in progress. Run "Start Review" first.',
+      );
+      return;
+    }
+
+    // Find current file from the active editor URI (works for both sides of diff)
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    let currentIndex = -1;
+
+    if (activeUri) {
+      const relativePath = vscode.workspace.asRelativePath(activeUri, false);
+      currentIndex = this._openedFiles.indexOf(relativePath);
+
+      // Also check if active URI matches the old (git scheme) side
+      if (currentIndex === -1) {
+        const parsed = parseGitUri(activeUri);
+        if (parsed) {
+          currentIndex = this._openedFiles.indexOf(parsed.filePath);
+        }
+      }
+    }
+
+    const nextIndex = (currentIndex + 1) % this._openedFiles.length;
+    const nextFile = this._openedFiles[nextIndex];
+    const diffEntry = this._diffUris.get(nextFile);
+
+    if (diffEntry) {
+      // Re-open the diff editor for that file
+      await vscode.commands.executeCommand(
+        "vscode.diff",
+        diffEntry[0],
+        diffEntry[1],
+        `${path.basename(nextFile)} (Review)`,
+      );
+    } else {
+      // Fallback: open the plain file
+      await vscode.window.showTextDocument(
+        vscode.Uri.joinPath(this.gitSvc.rootUri, nextFile),
+        { preview: false },
+      );
+    }
+  }
+
+  /** Close all diff editor tabs opened by this review. */
+  async closeDiffEditors(): Promise<void> {
+    const tabs = vscode.window.tabGroups.all
+      .flatMap((g) => g.tabs)
+      .filter((t) => {
+        const input = t.input as { modified?: vscode.Uri } | undefined;
+        return (
+          input?.modified?.scheme === "file" &&
+          this._openedFiles.some((f) =>
+            input?.modified?.fsPath.endsWith(f.replace(/\//g, path.sep)),
+          )
+        );
+      });
+
+    for (const tab of tabs) {
+      await vscode.window.tabGroups.close(tab);
+    }
+  }
+
+  dispose(): void {
+    this.clearThreads();
+    for (const d of this._disposables) {
+      d.dispose();
+    }
+    this._disposables = [];
+  }
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function escapeMarkdown(text: string): string {
+  // Prevent user text from being interpreted as Markdown commands
+  // Only escape characters that would break the comment display
+  return text.replace(/</g, "\\<").replace(/>/g, "\\>");
+}
+
+// ─── Scope quick-pick ─────────────────────────────────────────────────────────
+
+export async function pickScope(
+  gitSvc: GitService,
+): Promise<ReviewScope | undefined> {
+  type ScopeItem = vscode.QuickPickItem & {
+    scope?: ReviewScope;
+    needsInput?: "commit" | "branch";
+  };
+
+  const items: ScopeItem[] = [
+    {
+      label: "$(git-commit) All changes",
+      description: "Diff from merge base to working tree",
+      scope: { kind: "all_changes" },
+    },
+    {
+      label: "$(git-stash) Staged changes",
+      description: "git diff --cached",
+      scope: { kind: "staged" },
+    },
+    {
+      label: "$(edit) Uncommitted changes",
+      description: "All working tree changes vs HEAD",
+      scope: { kind: "uncommitted" },
+    },
+    {
+      label: "$(git-commit) Pick a commit…",
+      description: "Review a single commit",
+      needsInput: "commit",
+    },
+    {
+      label: "$(git-branch) Pick a base branch…",
+      description: "All changes vs another branch",
+      needsInput: "branch",
+    },
+  ];
+
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder: "What do you want to review?",
+    title: "Start Review — Select Scope",
+  });
+  if (!picked) {
+    return undefined;
+  }
+  if (picked.scope) {
+    return picked.scope;
+  }
+
+  if (picked.needsInput === "commit") {
+    const base = await gitSvc.getBaseBranch();
+    const commits = await gitSvc.getCommits(base);
+    if (commits.length === 0) {
+      vscode.window.showInformationMessage(
+        "No commits found between base branch and HEAD.",
+      );
+      return undefined;
+    }
+    const chosen = await vscode.window.showQuickPick(
+      commits.map((c) => ({
+        label: c.shortSha,
+        description: c.label.slice(c.shortSha.length + 1), // strip "shortSha " prefix correctly
+        scope: { kind: "commit" as const, sha: c.sha, label: c.label },
+      })),
+      { placeHolder: "Select a commit to review", title: "Select Commit" },
+    );
+    return chosen?.scope;
+  }
+
+  if (picked.needsInput === "branch") {
+    const branches = await gitSvc.getBranches();
+    const chosen = await vscode.window.showQuickPick(
+      branches.map((b) => ({ label: b })),
+      { placeHolder: "Select base branch", title: "Select Base Branch" },
+    );
+    if (!chosen) {
+      return undefined;
+    }
+    return { kind: "base_branch", branch: chosen.label };
+  }
+
+  return undefined;
+}

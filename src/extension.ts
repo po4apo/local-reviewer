@@ -1,0 +1,482 @@
+import * as vscode from "vscode";
+import * as path from "path";
+import * as crypto from "crypto";
+import { getGitService } from "./gitService";
+import {
+  GitContentProvider,
+  DiffPanel,
+  pickScope,
+  extractDiffSnippet,
+  resolveFilePathFromUri,
+} from "./diffPanel";
+import {
+  loadSession,
+  saveSession,
+  clearSession,
+  addComment,
+  updateComment,
+  deleteComment,
+  createSession,
+} from "./commentStore";
+import { buildOutput, buildSingleCommentOutput } from "./outputBuilder";
+import type { ReviewSession, ReviewComment } from "./models";
+
+// ─── Module-level state ───────────────────────────────────────────────────────
+
+let _session: ReviewSession | null = null;
+let _diffPanel: DiffPanel | null = null;
+let _statusBar: vscode.StatusBarItem | null = null;
+let _log: vscode.OutputChannel | null = null;
+
+function log(msg: string): void {
+  console.log(`[local-reviewer] ${msg}`);
+  _log?.appendLine(`${new Date().toISOString()} ${msg}`);
+}
+
+function getReviewJsonPath(workspaceRoot: string): string {
+  return path.join(workspaceRoot, "tmp", "local-review.json");
+}
+
+// ─── Status bar ───────────────────────────────────────────────────────────────
+
+function updateStatusBar(): void {
+  if (!_statusBar) {
+    return;
+  }
+  if (!_session) {
+    _statusBar.hide();
+    return;
+  }
+  const n = _session.comments.length;
+  _statusBar.text = `$(comment) ${n} ${n === 1 ? "comment" : "comments"}`;
+  _statusBar.tooltip = "Local Reviewer — click to submit";
+  _statusBar.command = "local-reviewer.submitReview";
+  _statusBar.show();
+}
+
+// ─── Session write-through ────────────────────────────────────────────────────
+
+function mutateSession(
+  fn: (s: ReviewSession) => ReviewSession,
+  jsonPath: string,
+): void {
+  if (!_session) {
+    return;
+  }
+  _session = fn(_session);
+  saveSession(_session, jsonPath);
+  updateStatusBar();
+}
+
+// ─── .gitignore helper ────────────────────────────────────────────────────────
+
+async function ensureTmpGitignored(workspaceRoot: string): Promise<void> {
+  const gitignorePath = path.join(workspaceRoot, ".gitignore");
+  try {
+    const doc = await vscode.workspace.openTextDocument(gitignorePath);
+    if (doc.getText().includes("tmp/")) {
+      return;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    const end = doc.lineAt(doc.lineCount - 1).range.end;
+    edit.insert(vscode.Uri.file(gitignorePath), end, "\ntmp/\n");
+    await vscode.workspace.applyEdit(edit);
+  } catch {
+    /* .gitignore missing or not writable */
+  }
+}
+
+// ─── Activation ───────────────────────────────────────────────────────────────
+
+export async function activate(
+  context: vscode.ExtensionContext,
+): Promise<void> {
+  _log = vscode.window.createOutputChannel("Local Reviewer");
+  context.subscriptions.push(_log);
+  log("activating");
+
+  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const jsonPath = workspaceRoot ? getReviewJsonPath(workspaceRoot) : null;
+  log(
+    `workspaceRoot=${workspaceRoot ?? "none"} jsonPath=${jsonPath ?? "none"}`,
+  );
+
+  _statusBar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Left,
+    10,
+  );
+  context.subscriptions.push(_statusBar);
+
+  if (workspaceRoot) {
+    await ensureTmpGitignored(workspaceRoot);
+    const gitSvc = await getGitService();
+    if (gitSvc) {
+      log(`git service ready, rootUri=${gitSvc.rootUri.fsPath}`);
+      const contentProvider = new GitContentProvider(gitSvc);
+      context.subscriptions.push(
+        vscode.workspace.registerTextDocumentContentProvider(
+          "local-reviewer-git",
+          contentProvider,
+        ),
+        contentProvider,
+      );
+      _diffPanel = new DiffPanel(gitSvc, contentProvider);
+      context.subscriptions.push(_diffPanel);
+
+      // Auto-restore previous session silently — no prompt, just continue
+      if (jsonPath) {
+        const existing = loadSession(jsonPath);
+        if (existing && existing.comments.length > 0) {
+          log(`auto-restoring ${existing.comments.length} comment(s)`);
+          _session = existing;
+          await _diffPanel.openDiffEditors(existing.scope);
+          _diffPanel.attachCommentThreads(_session);
+          updateStatusBar();
+          vscode.window.showInformationMessage(
+            `Local Reviewer: Restored ${existing.comments.length} comment(s). Run "New Review" to start fresh.`,
+          );
+        }
+      }
+    } else {
+      log("git service unavailable — no git repo detected");
+    }
+  }
+
+  context.subscriptions.push(
+    // ── Start Review ──────────────────────────────────────────────────────
+    vscode.commands.registerCommand("local-reviewer.startReview", async () => {
+      if (!_diffPanel) {
+        vscode.window.showErrorMessage(
+          "Local Reviewer: No git repository found.",
+        );
+        return;
+      }
+      const scope = await pickScope(_diffPanel.gitSvc);
+      if (!scope) {
+        return;
+      }
+      log(`startReview: scope=${JSON.stringify(scope)}`);
+
+      // Keep existing comments — just update scope and re-open editors
+      if (_session) {
+        _session = { ..._session, scope };
+        if (jsonPath) {
+          saveSession(_session, jsonPath);
+        }
+      } else {
+        _session = createSession(scope);
+        if (jsonPath) {
+          saveSession(_session, jsonPath);
+        }
+      }
+
+      updateStatusBar();
+      log(`startReview: session id=${_session?.createdAt}`);
+      await _diffPanel.openDiffEditors(scope);
+      _diffPanel.attachCommentThreads(_session);
+    }),
+
+    // ── New Review (replaces clearReview) ─────────────────────────────────
+    // Discards all comments and starts completely fresh
+    vscode.commands.registerCommand("local-reviewer.newReview", async () => {
+      if (_session && _session.comments.length > 0) {
+        const confirm = await vscode.window.showWarningMessage(
+          `Discard ${_session.comments.length} comment(s) and start a new review?`,
+          { modal: true },
+          "Start New",
+        );
+        if (confirm !== "Start New") {
+          return;
+        }
+      }
+      _session = null;
+      if (_diffPanel) {
+        _diffPanel.clearThreads();
+        await _diffPanel.closeDiffEditors();
+      }
+      if (jsonPath) {
+        clearSession(jsonPath);
+      }
+      updateStatusBar();
+      // Immediately kick off scope picker for the new review
+      if (_diffPanel) {
+        const scope = await pickScope(_diffPanel.gitSvc);
+        if (!scope) {
+          return;
+        }
+        _session = createSession(scope);
+        if (jsonPath) {
+          saveSession(_session, jsonPath);
+        }
+        updateStatusBar();
+        await _diffPanel.openDiffEditors(scope);
+        _diffPanel.attachCommentThreads(_session);
+      }
+    }),
+
+    // ── Save Comment (new comment from reply box) ─────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.saveComment",
+      (reply: vscode.CommentReply) => {
+        try {
+          log(
+            `saveComment: text="${reply?.text}" hasThread=${!!reply?.thread} session=${!!_session} panel=${!!_diffPanel} jsonPath=${jsonPath}`,
+          );
+          if (!reply?.thread || typeof reply.text !== "string") {
+            log("saveComment: malformed reply");
+            return;
+          }
+          if (!_session) {
+            log("saveComment: no session");
+            return;
+          }
+          if (!_diffPanel) {
+            log("saveComment: no diffPanel");
+            return;
+          }
+          if (!jsonPath) {
+            log("saveComment: no jsonPath");
+            return;
+          }
+
+          const text = reply.text.trim();
+          if (!text) {
+            log("saveComment: empty text");
+            return;
+          }
+
+          const thread = reply.thread;
+          const relPath = resolveFilePathFromUri(
+            thread.uri,
+            _diffPanel.gitSvc.rootUri,
+          );
+          const lineNumber = thread.range?.start.line ?? 0;
+          const snippet = extractDiffSnippet(
+            _diffPanel.rawDiff,
+            relPath,
+            lineNumber,
+          );
+          log(
+            `saveComment: relPath=${relPath} line=${lineNumber} scheme=${thread.uri.scheme}`,
+          );
+
+          const comment: ReviewComment = {
+            id: crypto.randomUUID(),
+            filePath: relPath,
+            lineNumber,
+            diffSnippet: snippet,
+            text,
+            createdAt: Date.now(),
+          };
+
+          mutateSession((s) => addComment(s, comment), jsonPath);
+          log(`saveComment: persisted, total=${_session?.comments.length}`);
+          _diffPanel.sealThread(thread, comment);
+          log("saveComment: thread sealed ✓");
+        } catch (err) {
+          log(`saveComment: ERROR — ${String(err)}`);
+          vscode.window.showErrorMessage(
+            `Local Reviewer: Failed to save comment — ${String(err)}`,
+          );
+        }
+      },
+    ),
+
+    // ── Edit Comment (switches existing comment to Editing mode) ──────────
+    // Called from comments/comment/title menu — VS Code passes the Comment object
+    vscode.commands.registerCommand(
+      "local-reviewer.editComment",
+      (vsComment: vscode.Comment) => {
+        try {
+          log(`editComment: contextValue=${vsComment?.contextValue}`);
+          // Switch to editing mode — VS Code re-renders the comment as a text editor
+          vsComment.mode = vscode.CommentMode.Editing;
+        } catch (err) {
+          log(`editComment: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Save Edited Comment (from comments/comment/context after editing) ─
+    // VS Code passes the Comment object in Editing mode
+    vscode.commands.registerCommand(
+      "local-reviewer.saveEditedComment",
+      (vsComment: vscode.Comment) => {
+        try {
+          log(`saveEditedComment: contextValue=${vsComment?.contextValue}`);
+          if (!_session || !_diffPanel || !jsonPath) {
+            return;
+          }
+          const commentId = vsComment?.contextValue?.split("::")[1];
+          if (!commentId) {
+            return;
+          }
+
+          // body may be string or MarkdownString
+          const newText =
+            typeof vsComment.body === "string"
+              ? vsComment.body.trim()
+              : (vsComment.body as vscode.MarkdownString).value.trim();
+
+          if (!newText) {
+            return;
+          }
+
+          mutateSession((s) => updateComment(s, commentId, newText), jsonPath);
+
+          // Update the displayed comment and switch back to Preview
+          vsComment.body = new vscode.MarkdownString(newText);
+          vsComment.mode = vscode.CommentMode.Preview;
+          log(`saveEditedComment: updated ${commentId}`);
+        } catch (err) {
+          log(`saveEditedComment: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Cancel Edit ───────────────────────────────────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.cancelEdit",
+      (vsComment: vscode.Comment) => {
+        try {
+          vsComment.mode = vscode.CommentMode.Preview;
+        } catch (err) {
+          log(`cancelEdit: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Delete Comment ────────────────────────────────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.deleteComment",
+      (vsComment: vscode.Comment) => {
+        try {
+          log(`deleteComment: contextValue=${vsComment?.contextValue}`);
+          if (!_session || !_diffPanel || !jsonPath) {
+            return;
+          }
+          const commentId = vsComment?.contextValue?.split("::")[1];
+          if (!commentId) {
+            log("deleteComment: no id");
+            return;
+          }
+          mutateSession((s) => deleteComment(s, commentId), jsonPath);
+          _diffPanel.removeThread(commentId);
+          log(`deleteComment: removed ${commentId}`);
+        } catch (err) {
+          log(`deleteComment: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Copy Single Comment ───────────────────────────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.copySingleComment",
+      async (vsComment: vscode.Comment) => {
+        try {
+          log(`copySingleComment: contextValue=${vsComment?.contextValue}`);
+          if (!_session) {
+            return;
+          }
+          const commentId = vsComment?.contextValue?.split("::")[1];
+          const comment = commentId
+            ? _session.comments.find((c) => c.id === commentId)
+            : undefined;
+          if (!comment) {
+            vscode.window.showInformationMessage("No comment found.");
+            return;
+          }
+          await vscode.env.clipboard.writeText(
+            buildSingleCommentOutput(comment),
+          );
+          vscode.window.showInformationMessage(
+            "Local Reviewer: Comment copied to clipboard.",
+          );
+        } catch (err) {
+          log(`copySingleComment: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Submit Review ─────────────────────────────────────────────────────
+    vscode.commands.registerCommand("local-reviewer.submitReview", async () => {
+      if (!_session) {
+        vscode.window.showInformationMessage(
+          'No active review. Run "Start Review" first.',
+        );
+        return;
+      }
+      const overallNotes =
+        (await vscode.window.showInputBox({
+          prompt: "Overall notes (optional)",
+          placeHolder: "High-level thoughts on this diff…",
+        })) ?? "";
+      const output = buildOutput(_session, overallNotes);
+      await vscode.env.clipboard.writeText(output);
+      const n = _session.comments.length;
+      vscode.window.showInformationMessage(
+        `Local Reviewer: Copied to clipboard (${n} comment${n === 1 ? "" : "s"})`,
+      );
+    }),
+
+    // ── Export Review ─────────────────────────────────────────────────────
+    vscode.commands.registerCommand("local-reviewer.exportReview", async () => {
+      if (!_session) {
+        vscode.window.showInformationMessage(
+          'No active review. Run "Start Review" first.',
+        );
+        return;
+      }
+      if (!workspaceRoot) {
+        vscode.window.showErrorMessage("No workspace folder open.");
+        return;
+      }
+      const overallNotes =
+        (await vscode.window.showInputBox({
+          prompt: "Overall notes (optional)",
+          placeHolder: "High-level thoughts on this diff…",
+        })) ?? "";
+      const output = buildOutput(_session, overallNotes);
+      const ts = new Date().toISOString().replace(/[:.]/g, "-");
+      const filePath = path.join(workspaceRoot, "tmp", `review-${ts}.md`);
+      try {
+        const uri = vscode.Uri.file(filePath);
+        await vscode.workspace.fs.writeFile(uri, Buffer.from(output, "utf8"));
+        const open = await vscode.window.showInformationMessage(
+          `Local Reviewer: Exported to ${path.relative(workspaceRoot, filePath)}`,
+          "Open File",
+        );
+        if (open === "Open File") {
+          await vscode.window.showTextDocument(uri);
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage(
+          `Local Reviewer: Export failed — ${String(err)}`,
+        );
+      }
+    }),
+
+    // ── Next Changed File ─────────────────────────────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.nextChangedFile",
+      async () => {
+        if (!_diffPanel) {
+          vscode.window.showInformationMessage(
+            'No active review. Run "Start Review" first.',
+          );
+          return;
+        }
+        await _diffPanel.goToNextFile();
+      },
+    ),
+  );
+
+  updateStatusBar();
+  log("activated");
+}
+
+export function deactivate(): void {
+  _diffPanel?.dispose();
+  _diffPanel = null;
+  _session = null;
+}

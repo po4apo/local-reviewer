@@ -1,0 +1,13 @@
+.vscode/**
+.vscode-test/**
+src/**
+out/test/**
+node_modules/**
+tmp/**
+vscode-pull-request-github/**
+.gitignore
+.prettierrc
+tsconfig.json
+*.vsix
+**/*.map
+**/*.d.ts
