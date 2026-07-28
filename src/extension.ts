@@ -115,7 +115,7 @@ export async function activate(
 
   if (workspaceRoot) {
     await ensureTmpGitignored(workspaceRoot);
-    const gitSvc = await getGitService();
+    const gitSvc = await getGitService(log);
     if (gitSvc) {
       log(`git service ready, rootUri=${gitSvc.rootUri.fsPath}`);
       const contentProvider = new GitContentProvider(gitSvc);

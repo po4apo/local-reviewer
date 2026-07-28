@@ -204,28 +204,75 @@ export class VsCodeGitService implements GitService {
 
 // ─── Factory ──────────────────────────────────────────────────────────────────
 
+/** Max time to wait for the git extension to discover a repository */
+const REPO_DISCOVERY_TIMEOUT_MS = 5000;
+
 /**
  * Gets the VsCodeGitService for the first workspace folder's repo.
  * Returns undefined if the git extension is unavailable or no repo is open.
  */
-export async function getGitService(): Promise<GitService | undefined> {
+export async function getGitService(
+  log?: (msg: string) => void,
+): Promise<GitService | undefined> {
+  const emit = log ?? (() => {});
+
   const gitExt = vscode.extensions.getExtension<GitExtension>("vscode.git");
   if (!gitExt) {
+    emit("getGitService: vscode.git extension not found");
     return undefined;
   }
 
-  await gitExt.activate();
+  if (!gitExt.isActive) {
+    emit("getGitService: activating vscode.git extension");
+    await gitExt.activate();
+  }
+
   const api = gitExt.exports.getAPI(1);
+  emit(
+    `getGitService: git API obtained, repositories.length=${api.repositories.length}`,
+  );
 
-  // Wait briefly for repo to be detected (mirrors GitHub PR extension pattern)
-  if (api.repositories.length === 0) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+  // If repos already available, use immediately
+  if (api.repositories.length > 0) {
+    const repo = api.repositories[0];
+    emit(`getGitService: using repo rootUri=${repo.rootUri.fsPath}`);
+    return new VsCodeGitService(repo);
   }
 
-  const repo = api.repositories[0];
+  // Wait for the git extension to discover a repo (event-driven with timeout)
+  emit(
+    `getGitService: no repos yet, waiting up to ${REPO_DISCOVERY_TIMEOUT_MS}ms for onDidOpenRepository`,
+  );
+
+  const repo = await new Promise<GitRepository | undefined>((resolve) => {
+    const timeout = setTimeout(() => {
+      disposable.dispose();
+      resolve(undefined);
+    }, REPO_DISCOVERY_TIMEOUT_MS);
+
+    const disposable = (
+      api as unknown as {
+        onDidOpenRepository: (cb: (r: GitRepository) => void) => {
+          dispose(): void;
+        };
+      }
+    ).onDidOpenRepository((r: GitRepository) => {
+      clearTimeout(timeout);
+      disposable.dispose();
+      resolve(r);
+    });
+  });
+
   if (!repo) {
+    emit(
+      `getGitService: timed out after ${REPO_DISCOVERY_TIMEOUT_MS}ms — no repo discovered. ` +
+        `Workspace folders: ${vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath).join(", ") ?? "none"}`,
+    );
     return undefined;
   }
 
+  emit(
+    `getGitService: repo discovered via event, rootUri=${repo.rootUri.fsPath}`,
+  );
   return new VsCodeGitService(repo);
 }

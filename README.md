@@ -1,179 +1,203 @@
 # Local Reviewer
 
-VS Code extension for local code review with inline comments. Review git diffs, add line comments, then export a structured prompt to hand off to an AI agent.
+VS Code extension for local code review with inline comments. Review git diffs, leave comments, then hand them off to an AI agent — all without pushing to GitHub.
 
 ## Install
 
-### From `.vsix` (recommended)
-
-```bash
-# 1. Build the package
-npm run package
-
-# 2. Install into VS Code
-npm run install-ext
-```
-
-Or install manually:
-
 ```bash
 npm run package
-code --install-extension local-reviewer-0.0.1.vsix
+code --install-extension local-reviewer-<version>.vsix   # VS Code
+kiro --install-extension local-reviewer-<version>.vsix   # Kiro
 ```
 
-Or in VS Code: `Cmd+Shift+P` → **Extensions: Install from VSIX…** → pick `local-reviewer-0.0.1.vsix`.
-
-### Reinstalling after changes
-
-Every time you change the code, bump the version and reinstall:
-
-```bash
-# Bug fix
-npm run release:patch    # bumps 0.0.1 → 0.0.2, packages, installs
-
-# New feature
-npm run release:minor    # bumps 0.0.1 → 0.1.0, packages, installs
-
-# Breaking change
-npm run release:major    # bumps 0.0.1 → 1.0.0, packages, installs
-```
-
-Or manually if you want to control the version yourself:
-
-```bash
-npm version patch        # or minor, or major — edits package.json + creates git tag
-npm run install-ext      # package + install
-```
-
-After any install, reload VS Code: `Cmd+Shift+P` → **Developer: Reload Window**.
+Then reload: `Cmd+Shift+P` → **Developer: Reload Window**
 
 ---
 
-## Development (run without installing)
+## Scenarios
 
-Press `F5` in the `local-reviewer` workspace to open an Extension Development Host with live reloading.
+### Scenario 1: You review AI-generated code
 
-```bash
-npm run watch   # keeps out/ updated as you edit src/
-```
+You asked an AI agent to implement a feature. It's done. Now you want to review the changes and give feedback.
 
-Then press `F5` — a second VS Code window opens with your extension loaded.
+**Steps:**
 
----
-
-## Usage
-
-### 1. Start a review
-
-`Cmd+Shift+P` → **Local Reviewer: Start Review**
-
-Pick what you want to diff against:
-
-- **All changes** — merge base to working tree
-- **Staged changes** — `git diff --cached`
-- **Uncommitted changes** — all working tree changes
-- **Pick a commit** — review a single commit
-- **Pick a base branch** — all changes vs another branch
-
-All changed files open as side-by-side diff editors.
-
-### 2. Add comments
-
-Click any line in a diff editor (changed or unchanged). A comment box opens inline. Type your comment and click **Save Comment**.
-
-### 3. Submit / export
-
-| Command           | What it does                                            |
-| ----------------- | ------------------------------------------------------- |
-| **Submit Review** | Prompts for overall notes, copies MD to clipboard       |
-| **Export Review** | Saves `tmp/review-<timestamp>.md` and offers to open it |
-| **Copy Comment**  | Copies a single comment block (from the comment icon)   |
-
-### 4. Navigate
-
-`Alt+]` — jump to the next changed file's diff editor.
-
-### 5. Manage
-
-| Command          | What it does                                 |
-| ---------------- | -------------------------------------------- |
-| **Clear Review** | Deletes all comments and closes diff editors |
+1. `Cmd+Shift+P` → **Local Reviewer: Start Review**
+2. Pick scope → "All changes" (shows everything the agent changed vs main)
+3. Diff editors open for each changed file
+4. Click any line → type your comment → click **Save Comment**
+5. Repeat for all issues you find
+6. `Cmd+Shift+P` → **Local Reviewer: Submit Review**
+7. Type overall notes (optional) → prompt is copied to clipboard
+8. Paste into your AI agent chat → agent applies your feedback
 
 ---
 
-## Comment persistence
+### Scenario 2: AI agent reviews YOUR code
 
-Comments are saved to `tmp/local-review.json` in the workspace automatically. When you reopen VS Code, the extension asks **Restore** or **Start Fresh**.
+You wrote code and want the AI agent to review it for you.
 
-`tmp/` is added to `.gitignore` on first activation.
+**Steps:**
 
----
-
-## Output format
-
-Submit Review produces Markdown by default:
-
-````md
-# Code Review
-
-**Scope:** Staged changes | **Comments:** 2
-
-> Overall thoughts here
-
-## `src/api.ts` · line 42
-
-```diff
-+  const result = fetch(url).then(r => r.json());
-```
-
-Swallows errors. Wrap in try/catch and check `r.ok`.
-
----
-````
-
-To switch to XML output (better for programmatic agent consumption), change one line in `src/outputBuilder.ts`:
-
-```typescript
-export const OUTPUT_FORMAT: "md" | "xml" = "xml"; // was 'md'
-```
-
-Then rebuild: `npm run install-ext`.
+1. `Cmd+Shift+P` → **Local Reviewer: Start Review**
+2. Pick scope → your changes
+3. `Cmd+Shift+P` → **Local Reviewer: Copy Review Prompt** (or **Copy Full Context Prompt** if you have `tmp/review-guidelines.md`)
+4. Paste into your AI agent chat
+5. Agent reads the diff, writes comment files to `tmp/agent-comments/`
+6. Comments appear **instantly** in your diff editors — no reload
+7. Read the agent's comments inline, reply to any you disagree with
+8. If you want the agent to continue: **Copy Follow-up Prompt** → paste
 
 ---
 
-## Scripts
+### Scenario 3: Back-and-forth conversation
 
-| Script                  | What it does                                            |
-| ----------------------- | ------------------------------------------------------- |
-| `npm run compile`       | Compile TypeScript to `out/`                            |
-| `npm run watch`         | Compile on every save                                   |
-| `npm test`              | Run all tests (downloads VS Code, runs Mocha inside it) |
-| `npm run package`       | Build `local-reviewer-x.x.x.vsix`                       |
-| `npm run install-ext`   | Package + install into VS Code                          |
-| `npm run release:patch` | Bump patch, package, install (`0.0.1 → 0.0.2`)          |
-| `npm run release:minor` | Bump minor, package, install (`0.0.1 → 0.1.0`)          |
-| `npm run release:major` | Bump major, package, install (`0.0.1 → 1.0.0`)          |
+You and the agent go multiple rounds on a piece of code.
+
+**Steps:**
+
+1. You comment on a line: "this needs error handling"
+2. Submit Review → paste to agent
+3. Agent fixes it and replies (writes `tmp/agent-replies/<commentId>.json`)
+4. You see the reply appear in the thread: "@Agent: Done. Added try/catch."
+5. You reply in the same thread: "also handle timeouts"
+6. `Cmd+Shift+P` → **Local Reviewer: Copy Follow-up Prompt** → paste
+7. Agent re-reads `tmp/local-review.json`, sees your new reply, acts on it
+8. Repeat until satisfied
 
 ---
 
-## Project structure
+### Scenario 4: Resume a review after restarting VS Code
+
+You were mid-review with 5 comments, closed VS Code, came back later.
+
+**Steps:**
+
+1. Open the workspace → extension auto-restores your 5 comments
+2. Diff editors re-open, all comment threads re-appear
+3. Continue where you left off — no data lost
+
+---
+
+### Scenario 5: Start over with a new review
+
+You finished a review and want to start fresh on a different branch or scope.
+
+**Steps:**
+
+1. `Cmd+Shift+P` → **Local Reviewer: New Review**
+2. Confirm discard → old comments cleared, diff editors closed
+3. Pick new scope → fresh review starts
+
+---
+
+## Command Reference
+
+| Command                         | What it does                                         |
+| ------------------------------- | ---------------------------------------------------- |
+| **Start Review**                | Pick diff scope, open diff editors, start commenting |
+| **New Review**                  | Discard current review, start fresh                  |
+| **Submit Review**               | Copy structured feedback prompt to clipboard         |
+| **Export Review**               | Save review as `tmp/review-<timestamp>.md`           |
+| **Copy Comment**                | Copy a single comment (from thread icon)             |
+| **Next Changed File** (`alt+]`) | Cycle through diff editors                           |
+| **Copy Review Prompt**          | Copy prompt that teaches agent to review your diff   |
+| **Copy Follow-up Prompt**       | Copy short instruction for next conversation round   |
+| **Copy Full Context Prompt**    | Review guidelines + mechanics + diff in one prompt   |
+
+---
+
+## Review Guidelines (optional)
+
+Create `tmp/review-guidelines.md` in your workspace:
+
+```markdown
+- Be strict about error handling — no silent catches
+- Prefer explicit TypeScript types over `any`
+- Flag missing test coverage for new functions
+- No console.log in production code
+- Check for proper input validation on API endpoints
+```
+
+This file is automatically included when you use **Copy Full Context Prompt**. Customize it per project.
+
+---
+
+## File Layout
 
 ```
-src/
-  extension.ts      # activation, all command wiring
-  gitService.ts     # VS Code git API wrapper
-  commentStore.ts   # comment CRUD + JSON persistence
-  diffPanel.ts      # diff editors, CommentController, scope picker
-  outputBuilder.ts  # MD/XML output generation
-  models.ts         # shared types
-  test/             # all tests (run via @vscode/test-electron)
-tmp/                # gitignored — review JSON + exported MD files
+tmp/
+  local-review.json            ← your review session (auto-saved)
+  review-guidelines.md         ← your review style preferences (you create this)
+  review-<timestamp>.md        ← exported reviews
+  agent-comments/              ← agent writes new comments here
+    <name>.json
+  agent-replies/               ← agent writes replies here
+    <commentId>.json
 ```
 
-## Tests
+---
 
-```bash
-npm test
+## How Agent Communication Works
+
+```
+You                          Extension                        Agent
+ │                              │                               │
+ ├─ comment on line 42 ────────┤                               │
+ │                              ├─ saves to local-review.json   │
+ ├─ Submit Review ─────────────┤                               │
+ │                              ├─ copies prompt to clipboard   │
+ ├─ paste to agent ────────────┼───────────────────────────────►│
+ │                              │                               ├─ applies feedback
+ │                              │                               ├─ writes agent-replies/abc.json
+ │                              ├─ file watcher fires ◄─────────┤
+ │  reply appears in thread ◄──┤                               │
+ │                              │                               │
+ ├─ reply "also fix X" ────────┤                               │
+ ├─ Copy Follow-up Prompt ─────┤                               │
+ ├─ paste to agent ────────────┼───────────────────────────────►│
+ │                              │                               ├─ re-reads local-review.json
+ │                              │                               ├─ continues...
 ```
 
-Downloads VS Code stable, runs 92 tests inside the real VS Code process. No mocking of VS Code APIs.
+---
+
+## What Can Be Improved
+
+Based on the workflows above, here's what would make this better:
+
+### Friction in the current flow
+
+1. **Copy + paste is manual** — you still have to paste the prompt into the agent. An MCP tool integration would let the agent read the review file directly and write replies without you copying anything. Zero-paste workflow.
+
+2. **No notification when agent is done** — after the agent writes replies, you get a toast notification per comment. For 20 replies, that's 20 toasts. Should batch: "Agent replied to 12 comments."
+
+3. **Diff editors re-open on every Start Review** — if you already have them open and just want to add a comment, the re-opening is disruptive. Should detect already-open diffs and skip.
+
+4. **No way to mark a comment as "resolved"** — after the agent fixes something, the thread stays. Should have a "Resolve" action that collapses/hides the thread (like GitHub PR).
+
+5. **Agent reply format requires exact JSON** — if the agent gets the format slightly wrong (trailing comma, missing field), the file is silently ignored. Should surface parse errors visibly.
+
+### Missing features for power users
+
+6. **No diff in the follow-up prompt** — round 2 just says "re-read the file." If the agent applied fixes, the diff changed. The follow-up could include the NEW diff so the agent sees its own changes.
+
+7. **No way to scope the agent's review to specific files** — "review only `src/api.ts` and `src/models.ts`" would be useful for large PRs where you only want the agent to look at certain files.
+
+8. **No comment priority/severity** — "this is a blocker" vs "nit: rename this" would help the agent prioritize.
+
+9. **Review guidelines per branch or per diff** — global `review-guidelines.md` is project-level. Sometimes you want different guidelines for "review this migration carefully" vs normal code.
+
+10. **No integration with git hooks** — auto-triggering a review on commit or pre-push would enable fully autonomous review loops.
+
+### Potential future directions
+
+11. **MCP server** — expose `getReviewComments()`, `addComment()`, `reply()` as MCP tools. The agent calls them directly — no file watcher needed, no copy-paste, fully native.
+
+12. **Multi-session support** — one review per branch, auto-switch when you change branches.
+
+13. **Comment templates** — pre-written snippets like "needs error handling" or "add tests for this" that you can insert with a keystroke.
+
+14. **Review history** — archive completed reviews. See past feedback for the same file across different sessions.
+
+15. **Collaborative reviews** — multiple agents review the same diff (e.g. one for security, one for performance). Each writes to its own comment namespace.
