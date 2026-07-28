@@ -16,19 +16,29 @@
 
 ## Release Process
 
-A release means: bump version, package the `.vsix`, and install into local IDEs.
+A release means: bump version, update changelog, tag, package, and install into local IDEs.
 
 **Only do this when explicitly asked to release.** Do not install into VS Code or Kiro during normal development.
 
-```bash
-# Bump version + package + install to VS Code
-npm run release:patch   # 0.0.2 → 0.0.3
+### Steps
 
-# Install the same .vsix into Kiro
-kiro --install-extension local-reviewer-<version>.vsix
-```
+1. Merge feature branch to `main`
+2. Move `[Unreleased]` entries in `CHANGELOG.md` to a new version heading with today's date
+3. Bump version in `package.json` (follow semver — see CHANGELOG.md for guidance)
+4. Commit: `git commit -am "release: vX.Y.Z"`
+5. Tag: `git tag vX.Y.Z`
+6. Package + install:
+   ```bash
+   npm run install-ext                              # VS Code
+   kiro --install-extension local-reviewer-X.Y.Z.vsix  # Kiro
+   ```
+7. Reload window in both IDEs
 
-After installing, reload the window in the target IDE: `Cmd+Shift+P` → **Developer: Reload Window**
+### Semver rules
+
+- **Patch** (`0.1.1`): bug fixes, defensive code, test improvements
+- **Minor** (`0.2.0`): new user-facing features (commands, output formats, UI)
+- **Major** (`1.0.0`): breaking changes to session format, output format, or commands
 
 ### When to release
 
