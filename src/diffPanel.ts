@@ -401,7 +401,7 @@ function buildVsComments(comment: ReviewComment): vscode.Comment[] {
     {
       body: new vscode.MarkdownString(escapeMarkdown(comment.text)),
       mode: vscode.CommentMode.Preview,
-      author: { name: "You" },
+      author: { name: comment.author ?? "You" },
       contextValue: `local-reviewer-comment::${comment.id}`,
       timestamp: new Date(comment.createdAt),
     },

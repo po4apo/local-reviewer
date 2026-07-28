@@ -19,6 +19,8 @@ export interface Reply {
 export interface ReviewComment {
   /** UUID */
   readonly id: string;
+  /** Who wrote the initial comment */
+  readonly author?: "You" | "Agent";
   /** Workspace-relative path */
   readonly filePath: string;
   /** 0-indexed line number */

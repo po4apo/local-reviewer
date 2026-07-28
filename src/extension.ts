@@ -20,6 +20,11 @@ import {
   createSession,
 } from "./commentStore";
 import { buildOutput, buildSingleCommentOutput } from "./outputBuilder";
+import {
+  generateReviewPrompt,
+  generateFollowUpPrompt,
+  generateFullContextPrompt,
+} from "./promptGenerator";
 import type { ReviewSession, ReviewComment, Reply } from "./models";
 
 // ─── Module-level state ───────────────────────────────────────────────────────
@@ -498,6 +503,88 @@ export async function activate(
         await _diffPanel.goToNextFile();
       },
     ),
+
+    // ── Copy Review Prompt (teaches agent mechanics + includes diff) ──────
+    vscode.commands.registerCommand(
+      "local-reviewer.copyReviewPrompt",
+      async () => {
+        try {
+          if (!_diffPanel || !_session) {
+            vscode.window.showInformationMessage(
+              'No active review. Run "Start Review" first.',
+            );
+            return;
+          }
+          const prompt = generateReviewPrompt(
+            _diffPanel.rawDiff,
+            _session.scope,
+          );
+          await vscode.env.clipboard.writeText(prompt);
+          vscode.window.showInformationMessage(
+            "Local Reviewer: Review prompt copied to clipboard.",
+          );
+        } catch (err) {
+          log(`copyReviewPrompt: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Copy Follow-up Prompt (short instruction for next round) ──────────
+    vscode.commands.registerCommand(
+      "local-reviewer.copyFollowUpPrompt",
+      async () => {
+        try {
+          const prompt = generateFollowUpPrompt();
+          await vscode.env.clipboard.writeText(prompt);
+          vscode.window.showInformationMessage(
+            "Local Reviewer: Follow-up prompt copied to clipboard.",
+          );
+        } catch (err) {
+          log(`copyFollowUpPrompt: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Copy Full Context Prompt (guidelines + mechanics + diff) ──────────
+    vscode.commands.registerCommand(
+      "local-reviewer.copyFullContextPrompt",
+      async () => {
+        try {
+          if (!_diffPanel || !_session) {
+            vscode.window.showInformationMessage(
+              'No active review. Run "Start Review" first.',
+            );
+            return;
+          }
+          // Read review guidelines if they exist
+          let guidelines: string | null = null;
+          if (workspaceRoot) {
+            const guidelinesPath = path.join(
+              workspaceRoot,
+              "tmp",
+              "review-guidelines.md",
+            );
+            try {
+              const fs = require("fs");
+              guidelines = fs.readFileSync(guidelinesPath, "utf8");
+            } catch {
+              /* file doesn't exist — fine */
+            }
+          }
+          const prompt = generateFullContextPrompt(
+            _diffPanel.rawDiff,
+            _session.scope,
+            guidelines,
+          );
+          await vscode.env.clipboard.writeText(prompt);
+          vscode.window.showInformationMessage(
+            "Local Reviewer: Full context prompt copied to clipboard.",
+          );
+        } catch (err) {
+          log(`copyFullContextPrompt: ERROR — ${String(err)}`);
+        }
+      },
+    ),
   );
 
   updateStatusBar();
@@ -570,6 +657,88 @@ export async function activate(
     watcher.onDidCreate(processReplyFile);
     watcher.onDidChange(processReplyFile);
     context.subscriptions.push(watcher);
+
+    // ─ File watcher for agent comments (tmp/agent-comments/*.json) ──────────
+    const commentsDir = path.join(workspaceRoot, "tmp", "agent-comments");
+    const commentWatcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(workspaceRoot, "tmp/agent-comments/*.json"),
+    );
+
+    const processCommentFile = (uri: vscode.Uri) => {
+      try {
+        if (!_session || !jsonPath || !_diffPanel) {
+          return;
+        }
+
+        const filePath = uri.fsPath;
+        const fs = require("fs");
+        const raw = fs.readFileSync(filePath, "utf8");
+        const parsed = JSON.parse(raw) as {
+          filePath?: string;
+          lineNumber?: number;
+          text?: string;
+        };
+
+        if (
+          !parsed.filePath ||
+          typeof parsed.lineNumber !== "number" ||
+          !parsed.text
+        ) {
+          log(`agent-comment: invalid file ${filePath}`);
+          return;
+        }
+
+        log(
+          `agent-comment: new comment on ${parsed.filePath}:${parsed.lineNumber}`,
+        );
+        const comment: ReviewComment = {
+          id: crypto.randomUUID(),
+          author: "Agent",
+          filePath: parsed.filePath,
+          lineNumber: parsed.lineNumber,
+          diffSnippet: extractDiffSnippet(
+            _diffPanel.rawDiff,
+            parsed.filePath,
+            parsed.lineNumber,
+          ),
+          text: parsed.text,
+          createdAt: Date.now(),
+          replies: [],
+        };
+
+        mutateSession((s) => addComment(s, comment), jsonPath);
+
+        // Render the new thread
+        _diffPanel.attachCommentThreads(_session!);
+
+        // Delete the consumed file
+        fs.unlinkSync(filePath);
+        vscode.window.showInformationMessage(
+          `Local Reviewer: Agent commented on ${parsed.filePath}:${parsed.lineNumber + 1}`,
+        );
+      } catch (err) {
+        log(`agent-comment: ERROR — ${String(err)}`);
+      }
+    };
+
+    // Startup scan for agent comments created while offline
+    try {
+      const fs = require("fs");
+      if (fs.existsSync(commentsDir)) {
+        const files: string[] = fs.readdirSync(commentsDir);
+        for (const f of files) {
+          if (f.endsWith(".json")) {
+            processCommentFile(vscode.Uri.file(path.join(commentsDir, f)));
+          }
+        }
+      }
+    } catch (err) {
+      log(`agent-comment startup scan: ERROR — ${String(err)}`);
+    }
+
+    commentWatcher.onDidCreate(processCommentFile);
+    commentWatcher.onDidChange(processCommentFile);
+    context.subscriptions.push(commentWatcher);
   }
 
   log("activated");

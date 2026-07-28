@@ -74,6 +74,21 @@
         "title": "Copy Comment",
         "category": "Local Reviewer",
         "icon": "$(copy)"
+      },
+      {
+        "command": "local-reviewer.copyReviewPrompt",
+        "title": "Copy Review Prompt",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.copyFollowUpPrompt",
+        "title": "Copy Follow-up Prompt",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.copyFullContextPrompt",
+        "title": "Copy Full Context Prompt",
+        "category": "Local Reviewer"
       }
     ],
     "menus": {
