@@ -46,7 +46,7 @@ export function addReply(
   return {
     ...session,
     comments: session.comments.map((c) =>
-      c.id === commentId ? { ...c, replies: [...c.replies, reply] } : c,
+      c.id === commentId ? { ...c, replies: [...(c.replies ?? []), reply] } : c,
     ),
   };
 }
@@ -69,7 +69,15 @@ export function loadSession(filePath: string): ReviewSession | null {
     if (!isValidSession(parsed)) {
       return null;
     }
-    return parsed;
+    // Normalize: old sessions may lack replies[] on comments
+    const session = parsed as ReviewSession;
+    return {
+      ...session,
+      comments: session.comments.map((c) => ({
+        ...c,
+        replies: c.replies ?? [],
+      })),
+    };
   } catch {
     return null;
   }

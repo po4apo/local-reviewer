@@ -407,7 +407,7 @@ function buildVsComments(comment: ReviewComment): vscode.Comment[] {
     },
   ];
 
-  for (const reply of comment.replies) {
+  for (const reply of comment.replies ?? []) {
     comments.push({
       body: new vscode.MarkdownString(escapeMarkdown(reply.text)),
       mode: vscode.CommentMode.Preview,
@@ -422,7 +422,7 @@ function buildVsComments(comment: ReviewComment): vscode.Comment[] {
 /** Builds a thread label showing participants */
 function buildThreadLabel(comment: ReviewComment): string {
   const authors = new Set<string>(["You"]);
-  for (const r of comment.replies) {
+  for (const r of comment.replies ?? []) {
     authors.add(r.author);
   }
   return [...authors].map((a) => `@${a}`).join(", ");

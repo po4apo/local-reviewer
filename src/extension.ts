@@ -18,9 +18,6 @@ import {
   updateComment,
   deleteComment,
   createSession,
-  loadAgentInbox,
-  deleteAgentInbox,
-  mergeAgentReplies,
 } from "./commentStore";
 import { buildOutput, buildSingleCommentOutput } from "./outputBuilder";
 import type { ReviewSession, ReviewComment, Reply } from "./models";
@@ -505,50 +502,73 @@ export async function activate(
 
   updateStatusBar();
 
-  // ─ File watcher for agent replies (tmp/agent-inbox.json) ────────────────
+  // ─ File watcher for agent replies (tmp/agent-replies/*.json) ─────────────
   if (workspaceRoot && jsonPath) {
-    const inboxPath = path.join(workspaceRoot, "tmp", "agent-inbox.json");
+    const repliesDir = path.join(workspaceRoot, "tmp", "agent-replies");
     const watcher = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(workspaceRoot, "tmp/agent-inbox.json"),
+      new vscode.RelativePattern(workspaceRoot, "tmp/agent-replies/*.json"),
     );
 
-    const processInbox = () => {
+    const processReplyFile = (uri: vscode.Uri) => {
       try {
-        const inbox = loadAgentInbox(inboxPath);
-        if (!inbox || inbox.replies.length === 0) {
-          return;
-        }
         if (!_session || !jsonPath) {
           return;
         }
 
-        log(`agent-inbox: processing ${inbox.replies.length} reply(s)`);
-        _session = mergeAgentReplies(_session, inbox);
-        saveSession(_session, jsonPath);
-        updateStatusBar();
+        const filePath = uri.fsPath;
+        const raw = require("fs").readFileSync(filePath, "utf8");
+        const parsed = JSON.parse(raw) as { commentId?: string; text?: string };
 
-        // Re-render affected threads
+        if (!parsed.commentId || !parsed.text) {
+          log(`agent-reply: invalid file ${filePath}`);
+          return;
+        }
+
+        log(`agent-reply: processing reply for ${parsed.commentId}`);
+        const reply: Reply = {
+          author: "Agent",
+          text: parsed.text,
+          createdAt: Date.now(),
+        };
+        mutateSession((s) => addReply(s, parsed.commentId!, reply), jsonPath);
+
+        // Re-render the thread
         if (_diffPanel) {
-          for (const r of inbox.replies) {
-            const comment = _session.comments.find((c) => c.id === r.commentId);
-            if (comment) {
-              _diffPanel.updateThread(r.commentId, comment);
-            }
+          const comment = _session?.comments.find(
+            (c) => c.id === parsed.commentId,
+          );
+          if (comment) {
+            _diffPanel.updateThread(parsed.commentId!, comment);
           }
         }
 
-        // Clean up inbox
-        deleteAgentInbox(inboxPath);
+        // Delete the consumed reply file
+        require("fs").unlinkSync(filePath);
         vscode.window.showInformationMessage(
-          `Local Reviewer: Agent replied to ${inbox.replies.length} comment(s).`,
+          `Local Reviewer: Agent replied to a comment.`,
         );
       } catch (err) {
-        log(`agent-inbox: ERROR — ${String(err)}`);
+        log(`agent-reply: ERROR — ${String(err)}`);
       }
     };
 
-    watcher.onDidCreate(processInbox);
-    watcher.onDidChange(processInbox);
+    // Process any existing reply files on startup (in case agent replied while VS Code was closed)
+    try {
+      const fs = require("fs");
+      if (fs.existsSync(repliesDir)) {
+        const files: string[] = fs.readdirSync(repliesDir);
+        for (const f of files) {
+          if (f.endsWith(".json")) {
+            processReplyFile(vscode.Uri.file(path.join(repliesDir, f)));
+          }
+        }
+      }
+    } catch (err) {
+      log(`agent-reply startup scan: ERROR — ${String(err)}`);
+    }
+
+    watcher.onDidCreate(processReplyFile);
+    watcher.onDidChange(processReplyFile);
     context.subscriptions.push(watcher);
   }
 

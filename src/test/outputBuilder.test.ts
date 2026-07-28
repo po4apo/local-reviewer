@@ -253,7 +253,7 @@ describe("outputBuilder — replies", () => {
 
   it("includes agent reply instructions", () => {
     const result = buildMd(makeSession(), "");
-    assert.ok(result.includes("tmp/agent-inbox.json"));
+    assert.ok(result.includes("tmp/agent-replies/"));
     assert.ok(result.includes("commentId"));
   });
 

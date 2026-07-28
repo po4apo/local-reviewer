@@ -36,10 +36,14 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
     "",
     "## Replying",
     "",
-    "After completing the work, write your replies to `tmp/agent-inbox.json`:",
+    "After completing the work, reply to each comment by creating a file in `tmp/agent-replies/`.",
+    "Filename: `<commentId>.json`",
+    "Format:",
     "```json",
-    '{ "replies": [{ "commentId": "<id>", "text": "Done — brief description of what you did" }] }',
+    '{ "commentId": "<id>", "text": "Done — brief description of what you did" }',
     "```",
+    "One file per comment. I will see your replies instantly in my editor.",
+    "",
     "The review file is at: `tmp/local-review.json` (re-read it for follow-up rounds instead of asking me to paste again).",
     "",
   ];
@@ -69,7 +73,7 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
     lines.push("Comment:", "", c.text, "");
 
     // Include existing replies in the thread
-    if (c.replies.length > 0) {
+    if ((c.replies ?? []).length > 0) {
       for (const r of c.replies) {
         lines.push(`> **${r.author}:** ${r.text}`, "");
       }
