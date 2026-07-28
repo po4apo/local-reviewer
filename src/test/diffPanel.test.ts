@@ -286,7 +286,7 @@ describe("DiffPanel", () => {
             lineNumber: 10,
             diffSnippet: "+x",
             text: "fix",
-            createdAt: 1000,
+            createdAt: 1000, replies: [],
           },
         ],
       };
@@ -305,7 +305,7 @@ describe("DiffPanel", () => {
             lineNumber: 5,
             diffSnippet: "",
             text: "x",
-            createdAt: 1000,
+            createdAt: 1000, replies: [],
           },
         ],
       };
@@ -329,7 +329,7 @@ describe("DiffPanel", () => {
             lineNumber: 5,
             diffSnippet: "",
             text: "test",
-            createdAt: 1000,
+            createdAt: 1000, replies: [],
           },
         ],
       };
@@ -362,7 +362,7 @@ describe("DiffPanel", () => {
             lineNumber: 1,
             diffSnippet: "",
             text: "x",
-            createdAt: 1000,
+            createdAt: 1000, replies: [],
           },
         ],
       };

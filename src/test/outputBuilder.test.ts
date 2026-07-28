@@ -26,8 +26,9 @@ function makeComment(overrides: Partial<ReviewComment> = {}): ReviewComment {
     diffSnippet: "+  const x = foo();",
     text: "needs a type annotation",
     createdAt: 1000,
+    replies: [],
     ...overrides,
-  };
+  } as ReviewComment;
 }
 
 describe("outputBuilder", () => {
@@ -217,5 +218,47 @@ describe("outputBuilder", () => {
         ),
       );
     });
+  });
+});
+
+describe("outputBuilder — replies", () => {
+  it("includes existing replies in MD output", () => {
+    const session = makeSession({
+      comments: [
+        makeComment({
+          id: "c1",
+          replies: [
+            {
+              author: "Agent",
+              text: "Done, added try/catch.",
+              createdAt: 2000,
+            },
+            { author: "You", text: "Also handle timeout.", createdAt: 3000 },
+          ],
+        }),
+      ],
+    });
+    const result = buildMd(session, "");
+    assert.ok(result.includes("**Agent:** Done, added try/catch."));
+    assert.ok(result.includes("**You:** Also handle timeout."));
+  });
+
+  it("includes comment id as HTML comment for agent reference", () => {
+    const session = makeSession({
+      comments: [makeComment({ id: "my-uuid-123" })],
+    });
+    const result = buildMd(session, "");
+    assert.ok(result.includes("<!-- commentId: my-uuid-123 -->"));
+  });
+
+  it("includes agent reply instructions", () => {
+    const result = buildMd(makeSession(), "");
+    assert.ok(result.includes("tmp/agent-inbox.json"));
+    assert.ok(result.includes("commentId"));
+  });
+
+  it("includes review file path for follow-ups", () => {
+    const result = buildMd(makeSession(), "");
+    assert.ok(result.includes("tmp/local-review.json"));
   });
 });

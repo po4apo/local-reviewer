@@ -34,6 +34,14 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
     "- Do not make changes beyond what each comment asks for.",
     "- Read the relevant file before editing it.",
     "",
+    "## Replying",
+    "",
+    "After completing the work, write your replies to `tmp/agent-inbox.json`:",
+    "```json",
+    '{ "replies": [{ "commentId": "<id>", "text": "Done — brief description of what you did" }] }',
+    "```",
+    "The review file is at: `tmp/local-review.json` (re-read it for follow-up rounds instead of asking me to paste again).",
+    "",
   ];
 
   if (overallNotes.trim()) {
@@ -41,7 +49,11 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
   }
 
   for (const c of session.comments) {
-    lines.push(`## \`${c.filePath}\` · line ${c.lineNumber + 1}`, "");
+    lines.push(
+      `## \`${c.filePath}\` · line ${c.lineNumber + 1}`,
+      `<!-- commentId: ${c.id} -->`,
+      "",
+    );
 
     if (c.diffSnippet.trim()) {
       lines.push(
@@ -54,7 +66,16 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
       );
     }
 
-    lines.push("Comment:", "", c.text, "", "---", "");
+    lines.push("Comment:", "", c.text, "");
+
+    // Include existing replies in the thread
+    if (c.replies.length > 0) {
+      for (const r of c.replies) {
+        lines.push(`> **${r.author}:** ${r.text}`, "");
+      }
+    }
+
+    lines.push("---", "");
   }
 
   return lines.join("\n");

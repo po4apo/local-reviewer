@@ -249,7 +249,6 @@ export class DiffPanel implements vscode.Disposable {
   }
 
   private _createThread(comment: ReviewComment): void {
-    // Anchor to the new (right) side URI in the diff, or fall back to workspace file
     const diffEntry = this._diffUris.get(comment.filePath);
     const uri = diffEntry
       ? diffEntry[1]
@@ -257,20 +256,15 @@ export class DiffPanel implements vscode.Disposable {
     const position = new vscode.Position(comment.lineNumber, 0);
     const range = new vscode.Range(position, position);
 
-    const thread = this._commentController.createCommentThread(uri, range, [
-      {
-        body: new vscode.MarkdownString(escapeMarkdown(comment.text)),
-        mode: vscode.CommentMode.Preview,
-        author: { name: "Reviewer" },
-        contextValue: `local-reviewer-comment::${comment.id}`,
-        timestamp: new Date(comment.createdAt),
-      },
-    ]);
-
-    thread.label = `@Reviewer`;
+    const thread = this._commentController.createCommentThread(
+      uri,
+      range,
+      buildVsComments(comment),
+    );
+    thread.label = buildThreadLabel(comment);
     thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
     thread.contextValue = "local-reviewer-thread";
-    thread.canReply = false;
+    thread.canReply = true;
 
     this._threads.set(comment.id, thread);
     this._threadToCommentId.set(thread, comment.id);
@@ -278,26 +272,29 @@ export class DiffPanel implements vscode.Disposable {
 
   /**
    * Seals a thread that VS Code created when the user clicked a line.
-   * Instead of disposing + recreating, we mutate thread.comments in place
-   * (same pattern as the GitHub PR extension) so the thread stays anchored
-   * to the exact location the user clicked.
+   * Mutates thread.comments in place (same pattern as GitHub PR extension).
    */
   sealThread(thread: vscode.CommentThread, comment: ReviewComment): void {
-    const vsComment: vscode.Comment = {
-      body: new vscode.MarkdownString(escapeMarkdown(comment.text)),
-      mode: vscode.CommentMode.Preview,
-      author: { name: "Reviewer" },
-      contextValue: `local-reviewer-comment::${comment.id}`,
-      timestamp: new Date(comment.createdAt),
-    };
-    thread.comments = [vsComment];
-    thread.label = `@Reviewer`;
+    thread.comments = buildVsComments(comment);
+    thread.label = buildThreadLabel(comment);
     thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
     thread.contextValue = "local-reviewer-thread";
-    thread.canReply = false; // single comment per thread — no replies
+    thread.canReply = true;
 
     this._threads.set(comment.id, thread);
     this._threadToCommentId.set(thread, comment.id);
+  }
+
+  /**
+   * Re-renders a single thread (e.g. after a reply is added).
+   */
+  updateThread(commentId: string, comment: ReviewComment): void {
+    const thread = this._threads.get(commentId);
+    if (!thread) {
+      return;
+    }
+    thread.comments = buildVsComments(comment);
+    thread.label = buildThreadLabel(comment);
   }
 
   removeThread(commentId: string): void {
@@ -395,9 +392,40 @@ export class DiffPanel implements vscode.Disposable {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function escapeMarkdown(text: string): string {
-  // Prevent user text from being interpreted as Markdown commands
-  // Only escape characters that would break the comment display
   return text.replace(/</g, "\\<").replace(/>/g, "\\>");
+}
+
+/** Builds the VS Code Comment[] array for a ReviewComment + its replies */
+function buildVsComments(comment: ReviewComment): vscode.Comment[] {
+  const comments: vscode.Comment[] = [
+    {
+      body: new vscode.MarkdownString(escapeMarkdown(comment.text)),
+      mode: vscode.CommentMode.Preview,
+      author: { name: "You" },
+      contextValue: `local-reviewer-comment::${comment.id}`,
+      timestamp: new Date(comment.createdAt),
+    },
+  ];
+
+  for (const reply of comment.replies) {
+    comments.push({
+      body: new vscode.MarkdownString(escapeMarkdown(reply.text)),
+      mode: vscode.CommentMode.Preview,
+      author: { name: reply.author },
+      timestamp: new Date(reply.createdAt),
+    });
+  }
+
+  return comments;
+}
+
+/** Builds a thread label showing participants */
+function buildThreadLabel(comment: ReviewComment): string {
+  const authors = new Set<string>(["You"]);
+  for (const r of comment.replies) {
+    authors.add(r.author);
+  }
+  return [...authors].map((a) => `@${a}`).join(", ");
 }
 
 // ─── Scope quick-pick ─────────────────────────────────────────────────────────

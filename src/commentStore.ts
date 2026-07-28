@@ -1,6 +1,12 @@
 import * as fs from "fs";
 import * as path from "path";
-import type { ReviewComment, ReviewSession, ReviewScope } from "./models";
+import type {
+  Reply,
+  ReviewComment,
+  ReviewSession,
+  ReviewScope,
+  AgentInbox,
+} from "./models";
 
 // ─── Pure functions (immutable, easy to test) ─────────────────────────────────
 
@@ -32,6 +38,19 @@ export function deleteComment(
   };
 }
 
+export function addReply(
+  session: ReviewSession,
+  commentId: string,
+  reply: Reply,
+): ReviewSession {
+  return {
+    ...session,
+    comments: session.comments.map((c) =>
+      c.id === commentId ? { ...c, replies: [...c.replies, reply] } : c,
+    ),
+  };
+}
+
 export function createSession(scope: ReviewScope): ReviewSession {
   return {
     version: 1,
@@ -43,10 +62,6 @@ export function createSession(scope: ReviewScope): ReviewSession {
 
 // ─── Persistence ──────────────────────────────────────────────────────────────
 
-/**
- * Reads and parses a review session from disk.
- * Returns null if the file is missing, unreadable, or corrupt.
- */
 export function loadSession(filePath: string): ReviewSession | null {
   try {
     const raw = fs.readFileSync(filePath, "utf8");
@@ -60,9 +75,6 @@ export function loadSession(filePath: string): ReviewSession | null {
   }
 }
 
-/**
- * Atomically writes a session to disk (write to .tmp, then rename).
- */
 export function saveSession(session: ReviewSession, filePath: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -71,15 +83,55 @@ export function saveSession(session: ReviewSession, filePath: string): void {
   fs.renameSync(tmp, filePath);
 }
 
-/**
- * Deletes the session file if it exists.
- */
 export function clearSession(filePath: string): void {
   try {
     fs.unlinkSync(filePath);
   } catch {
-    // file didn't exist — fine
+    /* fine */
   }
+}
+
+// ─── Agent inbox ──────────────────────────────────────────────────────────────
+
+export function loadAgentInbox(filePath: string): AgentInbox | null {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isValidInbox(parsed)) {
+      return null;
+    }
+    return parsed as AgentInbox;
+  } catch {
+    return null;
+  }
+}
+
+export function deleteAgentInbox(filePath: string): void {
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    /* fine */
+  }
+}
+
+/**
+ * Merges agent inbox replies into a session.
+ * Returns the updated session.
+ */
+export function mergeAgentReplies(
+  session: ReviewSession,
+  inbox: AgentInbox,
+): ReviewSession {
+  let updated = session;
+  for (const r of inbox.replies) {
+    const reply: Reply = {
+      author: "Agent",
+      text: r.text,
+      createdAt: Date.now(),
+    };
+    updated = addReply(updated, r.commentId, reply);
+  }
+  return updated;
 }
 
 // ─── Validation ───────────────────────────────────────────────────────────────
@@ -97,4 +149,12 @@ function isValidSession(v: unknown): v is ReviewSession {
     obj["scope"] !== null &&
     typeof (obj["scope"] as Record<string, unknown>)["kind"] === "string"
   );
+}
+
+function isValidInbox(v: unknown): v is AgentInbox {
+  if (typeof v !== "object" || v === null) {
+    return false;
+  }
+  const obj = v as Record<string, unknown>;
+  return Array.isArray(obj["replies"]);
 }

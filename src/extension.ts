@@ -14,12 +14,16 @@ import {
   saveSession,
   clearSession,
   addComment,
+  addReply,
   updateComment,
   deleteComment,
   createSession,
+  loadAgentInbox,
+  deleteAgentInbox,
+  mergeAgentReplies,
 } from "./commentStore";
 import { buildOutput, buildSingleCommentOutput } from "./outputBuilder";
-import type { ReviewSession, ReviewComment } from "./models";
+import type { ReviewSession, ReviewComment, Reply } from "./models";
 
 // ─── Module-level state ───────────────────────────────────────────────────────
 
@@ -214,13 +218,13 @@ export async function activate(
       }
     }),
 
-    // ── Save Comment (new comment from reply box) ─────────────────────────
+    // ── Save Comment (new comment OR reply to existing thread) ──────────
     vscode.commands.registerCommand(
       "local-reviewer.saveComment",
       (reply: vscode.CommentReply) => {
         try {
           log(
-            `saveComment: text="${reply?.text}" hasThread=${!!reply?.thread} session=${!!_session} panel=${!!_diffPanel} jsonPath=${jsonPath}`,
+            `saveComment: text="${reply?.text}" hasThread=${!!reply?.thread} session=${!!_session} panel=${!!_diffPanel}`,
           );
           if (!reply?.thread || typeof reply.text !== "string") {
             log("saveComment: malformed reply");
@@ -246,33 +250,61 @@ export async function activate(
           }
 
           const thread = reply.thread;
-          const relPath = resolveFilePathFromUri(
-            thread.uri,
-            _diffPanel.gitSvc.rootUri,
-          );
-          const lineNumber = thread.range?.start.line ?? 0;
-          const snippet = extractDiffSnippet(
-            _diffPanel.rawDiff,
-            relPath,
-            lineNumber,
-          );
-          log(
-            `saveComment: relPath=${relPath} line=${lineNumber} scheme=${thread.uri.scheme}`,
-          );
 
-          const comment: ReviewComment = {
-            id: crypto.randomUUID(),
-            filePath: relPath,
-            lineNumber,
-            diffSnippet: snippet,
-            text,
-            createdAt: Date.now(),
-          };
+          // Check if this thread already belongs to an existing comment (= it's a reply)
+          const existingCommentId = _diffPanel.getCommentIdForThread(thread);
 
-          mutateSession((s) => addComment(s, comment), jsonPath);
-          log(`saveComment: persisted, total=${_session?.comments.length}`);
-          _diffPanel.sealThread(thread, comment);
-          log("saveComment: thread sealed ✓");
+          if (existingCommentId) {
+            // ─ Reply to existing comment ─────────────────────────────────
+            const replyObj: Reply = {
+              author: "You",
+              text,
+              createdAt: Date.now(),
+            };
+            mutateSession(
+              (s) => addReply(s, existingCommentId, replyObj),
+              jsonPath,
+            );
+            log(`saveComment: reply added to ${existingCommentId}`);
+
+            // Re-render the thread with the new reply
+            const updatedComment = _session?.comments.find(
+              (c) => c.id === existingCommentId,
+            );
+            if (updatedComment) {
+              _diffPanel.updateThread(existingCommentId, updatedComment);
+            }
+          } else {
+            // ─ New comment ───────────────────────────────────────────────
+            const relPath = resolveFilePathFromUri(
+              thread.uri,
+              _diffPanel.gitSvc.rootUri,
+            );
+            const lineNumber = thread.range?.start.line ?? 0;
+            const snippet = extractDiffSnippet(
+              _diffPanel.rawDiff,
+              relPath,
+              lineNumber,
+            );
+            log(
+              `saveComment: new comment relPath=${relPath} line=${lineNumber}`,
+            );
+
+            const comment: ReviewComment = {
+              id: crypto.randomUUID(),
+              filePath: relPath,
+              lineNumber,
+              diffSnippet: snippet,
+              text,
+              createdAt: Date.now(),
+              replies: [],
+            };
+
+            mutateSession((s) => addComment(s, comment), jsonPath);
+            log(`saveComment: persisted, total=${_session?.comments.length}`);
+            _diffPanel.sealThread(thread, comment);
+            log("saveComment: thread sealed ✓");
+          }
         } catch (err) {
           log(`saveComment: ERROR — ${String(err)}`);
           vscode.window.showErrorMessage(
@@ -472,6 +504,54 @@ export async function activate(
   );
 
   updateStatusBar();
+
+  // ─ File watcher for agent replies (tmp/agent-inbox.json) ────────────────
+  if (workspaceRoot && jsonPath) {
+    const inboxPath = path.join(workspaceRoot, "tmp", "agent-inbox.json");
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(workspaceRoot, "tmp/agent-inbox.json"),
+    );
+
+    const processInbox = () => {
+      try {
+        const inbox = loadAgentInbox(inboxPath);
+        if (!inbox || inbox.replies.length === 0) {
+          return;
+        }
+        if (!_session || !jsonPath) {
+          return;
+        }
+
+        log(`agent-inbox: processing ${inbox.replies.length} reply(s)`);
+        _session = mergeAgentReplies(_session, inbox);
+        saveSession(_session, jsonPath);
+        updateStatusBar();
+
+        // Re-render affected threads
+        if (_diffPanel) {
+          for (const r of inbox.replies) {
+            const comment = _session.comments.find((c) => c.id === r.commentId);
+            if (comment) {
+              _diffPanel.updateThread(r.commentId, comment);
+            }
+          }
+        }
+
+        // Clean up inbox
+        deleteAgentInbox(inboxPath);
+        vscode.window.showInformationMessage(
+          `Local Reviewer: Agent replied to ${inbox.replies.length} comment(s).`,
+        );
+      } catch (err) {
+        log(`agent-inbox: ERROR — ${String(err)}`);
+      }
+    };
+
+    watcher.onDidCreate(processInbox);
+    watcher.onDidChange(processInbox);
+    context.subscriptions.push(watcher);
+  }
+
   log("activated");
 }
 

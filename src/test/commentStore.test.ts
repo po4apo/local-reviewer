@@ -4,12 +4,15 @@ import * as os from "os";
 import * as path from "path";
 import {
   addComment,
+  addReply,
   updateComment,
   deleteComment,
   createSession,
   loadSession,
   saveSession,
   clearSession,
+  loadAgentInbox,
+  mergeAgentReplies,
 } from "../commentStore";
 import type { ReviewComment, ReviewSession } from "../models";
 
@@ -21,8 +24,9 @@ function makeComment(overrides: Partial<ReviewComment> = {}): ReviewComment {
     diffSnippet: "+  const x = 1;",
     text: "this needs a type annotation",
     createdAt: 1000000,
+    replies: [],
     ...overrides,
-  };
+  } as ReviewComment;
 }
 
 function makeTmpPath(): string {
@@ -226,6 +230,126 @@ describe("commentStore — persistence", () => {
 
     it("does not throw when file does not exist", () => {
       assert.doesNotThrow(() => clearSession("/nonexistent/path.json"));
+    });
+  });
+});
+
+describe("commentStore — replies", () => {
+  describe("addReply", () => {
+    it("adds a reply to the matching comment", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      const reply = {
+        author: "Agent" as const,
+        text: "Done.",
+        createdAt: 2000,
+      };
+      const next = addReply(session, "c1", reply);
+      assert.strictEqual(next.comments[0].replies.length, 1);
+      assert.strictEqual(next.comments[0].replies[0].author, "Agent");
+      assert.strictEqual(next.comments[0].replies[0].text, "Done.");
+    });
+
+    it("does not modify other comments", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      session = addComment(session, makeComment({ id: "c2" }));
+      const reply = { author: "You" as const, text: "thanks", createdAt: 3000 };
+      const next = addReply(session, "c1", reply);
+      assert.strictEqual(next.comments[0].replies.length, 1);
+      assert.strictEqual(next.comments[1].replies.length, 0);
+    });
+
+    it("appends multiple replies in order", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      session = addReply(session, "c1", {
+        author: "Agent",
+        text: "first",
+        createdAt: 1,
+      });
+      session = addReply(session, "c1", {
+        author: "You",
+        text: "second",
+        createdAt: 2,
+      });
+      session = addReply(session, "c1", {
+        author: "Agent",
+        text: "third",
+        createdAt: 3,
+      });
+      assert.strictEqual(session.comments[0].replies.length, 3);
+      assert.strictEqual(session.comments[0].replies[2].text, "third");
+    });
+
+    it("returns unchanged session when commentId not found", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      const next = addReply(session, "nonexistent", {
+        author: "Agent",
+        text: "hi",
+        createdAt: 1,
+      });
+      assert.strictEqual(next.comments[0].replies.length, 0);
+    });
+  });
+
+  describe("mergeAgentReplies", () => {
+    it("merges inbox replies into the session", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      session = addComment(session, makeComment({ id: "c2" }));
+      const inbox = {
+        replies: [
+          { commentId: "c1", text: "Fixed the error handling." },
+          { commentId: "c2", text: "Renamed the class." },
+        ],
+      };
+      const merged = mergeAgentReplies(session, inbox);
+      assert.strictEqual(merged.comments[0].replies.length, 1);
+      assert.strictEqual(merged.comments[0].replies[0].author, "Agent");
+      assert.strictEqual(
+        merged.comments[0].replies[0].text,
+        "Fixed the error handling.",
+      );
+      assert.strictEqual(merged.comments[1].replies.length, 1);
+      assert.strictEqual(
+        merged.comments[1].replies[0].text,
+        "Renamed the class.",
+      );
+    });
+
+    it("ignores replies for unknown comment ids", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      const inbox = { replies: [{ commentId: "nonexistent", text: "oops" }] };
+      const merged = mergeAgentReplies(session, inbox);
+      assert.strictEqual(merged.comments[0].replies.length, 0);
+    });
+  });
+
+  describe("loadAgentInbox", () => {
+    it("returns null for missing file", () => {
+      assert.strictEqual(loadAgentInbox("/nonexistent/agent-inbox.json"), null);
+    });
+
+    it("parses valid inbox", () => {
+      const tmpPath = makeTmpPath();
+      fs.writeFileSync(
+        tmpPath,
+        JSON.stringify({ replies: [{ commentId: "x", text: "hi" }] }),
+      );
+      const inbox = loadAgentInbox(tmpPath);
+      assert.ok(inbox !== null);
+      assert.strictEqual(inbox.replies.length, 1);
+      fs.unlinkSync(tmpPath);
+    });
+
+    it("returns null for invalid JSON", () => {
+      const tmpPath = makeTmpPath();
+      fs.writeFileSync(tmpPath, "not json");
+      assert.strictEqual(loadAgentInbox(tmpPath), null);
+      fs.unlinkSync(tmpPath);
     });
   });
 });

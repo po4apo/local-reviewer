@@ -8,6 +8,13 @@ export type ReviewScope =
   | { readonly kind: "commit"; readonly sha: string; readonly label: string }
   | { readonly kind: "base_branch"; readonly branch: string };
 
+/** A reply in a comment thread — either from the reviewer or the AI agent */
+export interface Reply {
+  readonly author: "You" | "Agent";
+  readonly text: string;
+  readonly createdAt: number;
+}
+
 /** A single inline comment anchored to a file + line (0-indexed) */
 export interface ReviewComment {
   /** UUID */
@@ -18,10 +25,12 @@ export interface ReviewComment {
   readonly lineNumber: number;
   /** Raw +/- diff lines around the anchor (3 lines context each side) */
   readonly diffSnippet: string;
-  /** The reviewer's comment text */
+  /** The reviewer's initial comment text */
   readonly text: string;
   /** Unix ms timestamp */
   readonly createdAt: number;
+  /** Thread replies (reviewer follow-ups + agent responses) */
+  readonly replies: Reply[];
 }
 
 /** Full persisted state written to tmp/local-review.json */
@@ -37,4 +46,12 @@ export interface CommitInfo {
   readonly sha: string;
   readonly shortSha: string;
   readonly label: string;
+}
+
+/** Agent inbox format — written by agent to tmp/agent-inbox.json */
+export interface AgentInbox {
+  readonly replies: ReadonlyArray<{
+    readonly commentId: string;
+    readonly text: string;
+  }>;
 }
