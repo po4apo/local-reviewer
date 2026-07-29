@@ -16,10 +16,33 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "local-reviewer-sidebar",
+          "title": "Local Reviewer",
+          "icon": "$(code-review)"
+        }
+      ]
+    },
+    "views": {
+      "local-reviewer-sidebar": [
+        {
+          "id": "local-reviewer.fileTree",
+          "name": "Changed Files",
+          "when": "workspaceHasGit"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "local-reviewer.startReview",
         "title": "Start Review",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.openFileDiff",
+        "title": "Open File Diff",
         "category": "Local Reviewer"
       },
       {
@@ -136,6 +159,10 @@
       "commandPalette": [
         {
           "command": "local-reviewer.saveComment",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.openFileDiff",
           "when": "false"
         },
         {

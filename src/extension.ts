@@ -25,11 +25,13 @@ import {
   generateFollowUpPrompt,
   generateFullContextPrompt,
 } from "./promptGenerator";
+import { ReviewFileTreeProvider } from "./reviewFileTree";
 import type { ReviewSession, ReviewComment, Reply } from "./models";
 
 // ─── Module-level state ───────────────────────────────────────────────────────
 
 let _session: ReviewSession | null = null;
+let _fileTreeProvider: ReviewFileTreeProvider | null = null;
 let _diffPanel: DiffPanel | null = null;
 let _statusBar: vscode.StatusBarItem | null = null;
 let _log: vscode.OutputChannel | null = null;
@@ -72,6 +74,7 @@ function mutateSession(
   _session = fn(_session);
   saveSession(_session, jsonPath);
   updateStatusBar();
+  _fileTreeProvider?.update(_session, _diffPanel);
 }
 
 // ─── .gitignore helper ────────────────────────────────────────────────────────
@@ -113,6 +116,33 @@ export async function activate(
   );
   context.subscriptions.push(_statusBar);
 
+  // ─ Sidebar tree view ────────────────────────────────────────────────────
+  _fileTreeProvider = new ReviewFileTreeProvider();
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider(
+      "local-reviewer.fileTree",
+      _fileTreeProvider,
+    ),
+    _fileTreeProvider,
+    vscode.commands.registerCommand(
+      "local-reviewer.openFileDiff",
+      async (filePath: string) => {
+        if (!_diffPanel) {
+          return;
+        }
+        const diffEntry = _diffPanel.getDiffUris(filePath);
+        if (diffEntry) {
+          await vscode.commands.executeCommand(
+            "vscode.diff",
+            diffEntry[0],
+            diffEntry[1],
+            `${require("path").basename(filePath)} (Review)`,
+          );
+        }
+      },
+    ),
+  );
+
   if (workspaceRoot) {
     await ensureTmpGitignored(workspaceRoot);
     const gitSvc = await getGitService(log);
@@ -137,6 +167,7 @@ export async function activate(
           _session = existing;
           await _diffPanel.openDiffEditors(existing.scope);
           _diffPanel.attachCommentThreads(_session);
+          _fileTreeProvider?.update(_session, _diffPanel);
           updateStatusBar();
           vscode.window.showInformationMessage(
             `Local Reviewer: Restored ${existing.comments.length} comment(s). Run "New Review" to start fresh.`,
@@ -180,6 +211,7 @@ export async function activate(
       log(`startReview: session id=${_session?.createdAt}`);
       await _diffPanel.openDiffEditors(scope);
       _diffPanel.attachCommentThreads(_session);
+      _fileTreeProvider?.update(_session, _diffPanel);
     }),
 
     // ── Quick Agent Review — one command does everything ──────────────────
@@ -213,6 +245,7 @@ export async function activate(
           updateStatusBar();
           await _diffPanel.openDiffEditors(scope);
           _diffPanel.attachCommentThreads(_session);
+          _fileTreeProvider?.update(_session, _diffPanel);
 
           // Read guidelines if they exist
           let guidelines: string | null = null;
@@ -270,6 +303,7 @@ export async function activate(
         clearSession(jsonPath);
       }
       updateStatusBar();
+      _fileTreeProvider?.update(null, null);
       // Immediately kick off scope picker for the new review
       if (_diffPanel) {
         const scope = await pickScope(_diffPanel.gitSvc);
@@ -283,6 +317,7 @@ export async function activate(
         updateStatusBar();
         await _diffPanel.openDiffEditors(scope);
         _diffPanel.attachCommentThreads(_session);
+        _fileTreeProvider?.update(_session, _diffPanel);
       }
     }),
 

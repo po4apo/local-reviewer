@@ -190,6 +190,10 @@ export class DiffPanel implements vscode.Disposable {
   get openedFiles(): ReadonlyArray<string> {
     return this._openedFiles;
   }
+
+  getDiffUris(filePath: string): [vscode.Uri, vscode.Uri] | undefined {
+    return this._diffUris.get(filePath);
+  }
   get rawDiff(): string {
     return this._rawDiff;
   }
