@@ -170,17 +170,28 @@ export class DiffPanel implements vscode.Disposable {
       "Local Reviewer",
     );
 
-    // Allow commenting on ALL lines — changed and unchanged
+    // Only offer commenting on files that are part of the active review
+    // — our custom git scheme (old side) or workspace files in openedFiles (new side)
+    // This prevents the "which extension?" picker when GitHub PR is also active.
     this._commentController.commentingRangeProvider = {
-      provideCommentingRanges(
+      provideCommentingRanges: (
         document: vscode.TextDocument,
         _token: vscode.CancellationToken,
-      ): vscode.Range[] {
-        if (document.uri.scheme !== SCHEME && document.uri.scheme !== "file") {
-          return [];
+      ): vscode.Range[] => {
+        // Always allow on our git scheme (old/left side of diff)
+        if (document.uri.scheme === SCHEME) {
+          const lineCount = document.lineCount;
+          return [new vscode.Range(0, 0, Math.max(lineCount - 1, 0), 0)];
         }
-        const lineCount = document.lineCount;
-        return [new vscode.Range(0, 0, Math.max(lineCount - 1, 0), 0)];
+        // On file:// scheme, only allow on files in the active review
+        if (document.uri.scheme === "file") {
+          const relPath = vscode.workspace.asRelativePath(document.uri, false);
+          if (this._openedFiles.includes(relPath)) {
+            const lineCount = document.lineCount;
+            return [new vscode.Range(0, 0, Math.max(lineCount - 1, 0), 0)];
+          }
+        }
+        return [];
       },
     };
 
