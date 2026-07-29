@@ -23,8 +23,15 @@ Reload: `Cmd+Shift+P` → **Developer: Reload Window**
 The agent implemented a feature. You review its changes and give feedback.
 
 ```
-Start Review → pick "All changes" → diffs open
-Click lines → type comments → Save Comment
+Start Review
+  → A dropdown appears — pick what to diff:
+      "All changes"       everything vs main/master
+      "Staged changes"    only git add-ed files
+      "Uncommitted"       working tree vs HEAD
+      "Pick a commit"     one specific commit
+      "Pick a base branch" diff vs another branch
+  → Diff editors open, one per changed file
+Click any line → type comment → Save Comment
 Submit Review → paste prompt into agent chat → agent applies feedback
 ```
 
@@ -33,7 +40,7 @@ Submit Review → paste prompt into agent chat → agent applies feedback
 You wrote code. You want the agent to review it.
 
 ```
-Start Review → pick scope
+Start Review → pick "All changes" (or staged/committed)
 Copy Review Prompt (or Copy Full Context Prompt with guidelines)
 Paste into agent → agent writes comments to tmp/agent-comments/
 Comments appear instantly in your diff editors
@@ -57,7 +64,7 @@ Close VS Code, come back later. Extension auto-restores your session — all com
 ### 5. Start fresh
 
 ```
-New Review → confirms discard → picks new scope → clean slate
+New Review → confirm discard → pick new diff → clean slate
 ```
 
 ---
