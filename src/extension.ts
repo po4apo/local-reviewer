@@ -141,6 +141,9 @@ export async function activate(
         }
       },
     ),
+    vscode.commands.registerCommand("local-reviewer.focusFileTree", () => {
+      vscode.commands.executeCommand("local-reviewer.fileTree.focus");
+    }),
   );
 
   if (workspaceRoot) {

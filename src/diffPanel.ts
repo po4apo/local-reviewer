@@ -218,31 +218,24 @@ export class DiffPanel implements vscode.Disposable {
     // Cache raw diff for snippet extraction
     this._rawDiff = await this.gitSvc.getRawDiff(scope);
 
-    // Show progress while opening potentially many files
-    await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: "Local Reviewer: Opening diff editors…",
-        cancellable: false,
-      },
-      async (progress) => {
-        for (let i = 0; i < changedFiles.length; i++) {
-          const filePath = changedFiles[i];
-          progress.report({
-            message: `${filePath} (${i + 1}/${changedFiles.length})`,
-          });
-          const oldUri = buildGitUri(oldRef, filePath);
-          const newUri = vscode.Uri.joinPath(this.gitSvc.rootUri, filePath);
-          this._diffUris.set(filePath, [oldUri, newUri]);
-          await vscode.commands.executeCommand(
-            "vscode.diff",
-            oldUri,
-            newUri,
-            `${path.basename(filePath)} (Review)`,
-          );
-        }
-      },
-    );
+    // Build all diff URIs (used by the sidebar) but only open the first file
+    for (const filePath of changedFiles) {
+      const oldUri = buildGitUri(oldRef, filePath);
+      const newUri = vscode.Uri.joinPath(this.gitSvc.rootUri, filePath);
+      this._diffUris.set(filePath, [oldUri, newUri]);
+    }
+
+    // Open just the first file — user navigates the rest via the sidebar
+    if (changedFiles.length > 0) {
+      const first = changedFiles[0];
+      const [oldUri, newUri] = this._diffUris.get(first)!;
+      await vscode.commands.executeCommand(
+        "vscode.diff",
+        oldUri,
+        newUri,
+        `${path.basename(first)} (Review)`,
+      );
+    }
   }
 
   attachCommentThreads(session: ReviewSession): void {

@@ -214,7 +214,7 @@ describe("DiffPanel", () => {
   });
 
   describe("openDiffEditors", () => {
-    it("opens a diff editor per changed file", async () => {
+    it("opens only the first diff editor on start (sidebar handles the rest)", async () => {
       (svc.getChangedFiles as sinon.SinonStub).resolves([
         "src/api.ts",
         "src/models.ts",
@@ -223,7 +223,20 @@ describe("DiffPanel", () => {
       const diffCalls = executeCommandStub
         .getCalls()
         .filter((c) => c.args[0] === "vscode.diff");
-      assert.strictEqual(diffCalls.length, 2);
+      assert.strictEqual(diffCalls.length, 1);
+    });
+
+    it("builds diff URIs for all files even when only first is opened", async () => {
+      (svc.getChangedFiles as sinon.SinonStub).resolves([
+        "a.ts",
+        "b.ts",
+        "c.ts",
+      ]);
+      await panel.openDiffEditors({ kind: "staged" });
+      // All files should have URIs for sidebar clicks
+      assert.ok(panel.getDiffUris("a.ts") !== undefined);
+      assert.ok(panel.getDiffUris("b.ts") !== undefined);
+      assert.ok(panel.getDiffUris("c.ts") !== undefined);
     });
 
     it("records opened files", async () => {
@@ -286,7 +299,8 @@ describe("DiffPanel", () => {
             lineNumber: 10,
             diffSnippet: "+x",
             text: "fix",
-            createdAt: 1000, replies: [],
+            createdAt: 1000,
+            replies: [],
           },
         ],
       };
@@ -305,7 +319,8 @@ describe("DiffPanel", () => {
             lineNumber: 5,
             diffSnippet: "",
             text: "x",
-            createdAt: 1000, replies: [],
+            createdAt: 1000,
+            replies: [],
           },
         ],
       };
@@ -329,7 +344,8 @@ describe("DiffPanel", () => {
             lineNumber: 5,
             diffSnippet: "",
             text: "test",
-            createdAt: 1000, replies: [],
+            createdAt: 1000,
+            replies: [],
           },
         ],
       };
@@ -362,7 +378,8 @@ describe("DiffPanel", () => {
             lineNumber: 1,
             diffSnippet: "",
             text: "x",
-            createdAt: 1000, replies: [],
+            createdAt: 1000,
+            replies: [],
           },
         ],
       };

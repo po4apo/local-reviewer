@@ -46,6 +46,11 @@
         "category": "Local Reviewer"
       },
       {
+        "command": "local-reviewer.focusFileTree",
+        "title": "Show Changed Files",
+        "category": "Local Reviewer"
+      },
+      {
         "command": "local-reviewer.quickAgentReview",
         "title": "Quick Agent Review",
         "category": "Local Reviewer"
