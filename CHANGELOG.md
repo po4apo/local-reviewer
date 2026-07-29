@@ -8,6 +8,42 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This p
 
 ---
 
+## [0.3.0] - 2026-07-28
+
+### Added
+
+- **Sidebar file tree** — activity bar icon `$(comment-discussion)`, shows changed files with M/A/D/R status badges and unresolved comment counts
+- **Viewed state** — mark files as reviewed with `$(eye)` toggle; `alt+]` skips already-viewed files
+- **Resolve comments** — `$(pass)` icon collapses and marks a comment resolved
+- **Agent review prompts** — 3 new commands: `Copy Review Prompt`, `Copy Follow-up Prompt`, `Copy Full Context Prompt`
+- **`Quick Agent Review`** — one command: opens diff + copies full context prompt to clipboard
+- **`tmp/review-guidelines.md`** — auto-included in Full Context Prompt if present
+- **Agent-initiated comments** — watcher on `tmp/agent-comments/*.json`; comments appear live
+- **Notification batching** — agent replies grouped into a single toast (800ms debounce)
+- **Timestamps in output** — comment and reply times shown in MD export
+- **Status bar** — shows `N comments · M/T files reviewed`
+- **Empty state** — sidebar shows clickable Start Review / Quick Agent Review links
+- **Comment picker fix** — `commentingRangeProvider` scoped to review files only (no more "which extension?" prompt)
+- **`setContext local-reviewer:reviewActive`** — submit/export/prompt commands hidden from palette when no review active
+
+### Changed
+
+- `openDiffEditors` opens only the first file; sidebar handles navigation (no more flashing)
+- `promptGenerator`: review prompt is conservative — comment/ask only, no code changes
+- `outputBuilder`: includes author name and ISO timestamps on comments and replies
+- `loadSession`: normalises old sessions (adds `replies: []`, `resolved: false`, `viewedFiles: []`)
+
+### Fixed
+
+- `getChangedFiles` for staged/uncommitted scopes — was casting diff string as `Change[]`
+- `_buildRawDiff` now includes `diff --git` headers so `parseFileStatuses` detects A/D/R
+- `processCommentFile` uses `sealThread()` not `attachCommentThreads()` — no full re-render
+- `unresolveComment` and `saveEditedComment` use `updateThread()` not `attachCommentThreads()`
+- `closeDiffEditors` matches full path not suffix — prevents false tab closes
+- `runTests.ts` handles VS Code 1.131+ macOS binary rename (`Electron` → `Code`)
+
+---
+
 ## [0.2.0] - 2026-07-28
 
 ### Added

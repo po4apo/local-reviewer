@@ -2,7 +2,7 @@
   "name": "local-reviewer",
   "displayName": "Local Reviewer",
   "description": "Local code review with inline comments — export to AI agents",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "local-reviewer",
   "license": "MIT",
   "engines": {

@@ -24,67 +24,73 @@ The agent implemented a feature. You review its changes and give feedback.
 
 ```
 Start Review
-  → A dropdown appears — pick what to diff:
+  → Dropdown: pick what to diff
       "All changes"       everything vs main/master
       "Staged changes"    only git add-ed files
       "Uncommitted"       working tree vs HEAD
       "Pick a commit"     one specific commit
       "Pick a base branch" diff vs another branch
-  → Diff editors open, one per changed file
+  → First diff editor opens, file list appears in sidebar
 Click any line → type comment → Save Comment
 Submit Review → paste prompt into agent chat → agent applies feedback
 ```
 
-### 2. AI agent reviews your code
-
-You wrote code. You want the agent to review it. One command.
+### 2. AI agent reviews your code — one command
 
 ```
 Quick Agent Review
-  → Opens diff editors (all changes vs main, no picker)
-  → Reads tmp/review-guidelines.md if it exists
-  → Copies full context prompt to clipboard
-Paste into your agent → agent writes comments → they appear instantly in VS Code
+  → Opens all changes diff + copies full context prompt to clipboard
+Paste into agent → agent writes comment files → appear instantly in VS Code
 ```
 
-Create `tmp/review-guidelines.md` once per project to set your review style — it gets included automatically every time.
+Create `tmp/review-guidelines.md` once per project to set your review style.
 
 ### 3. Multi-round conversation
 
-You and the agent go back and forth on specific code.
-
 ```
 You comment → Submit → agent replies → reply appears in thread
-You reply → Copy Follow-up Prompt → paste → agent continues
-Repeat until resolved
+You reply in thread → Copy Follow-up Prompt → paste → agent continues
 ```
 
 ### 4. Resume after restart
 
-Close VS Code, come back later. Extension auto-restores your session — all comments, all threads. Continue where you left off.
+Extension auto-restores your session on startup. All comment threads re-appear.
 
 ### 5. Start fresh
 
 ```
-New Review → confirm discard → pick new diff → clean slate
+New Review → confirm → pick new diff → clean slate
 ```
 
 ---
 
 ## Commands
 
-| Command                         | What it does                                                             |
-| ------------------------------- | ------------------------------------------------------------------------ |
-| **Start Review**                | Pick diff scope, open diff editors                                       |
-| **Quick Agent Review**          | Open all changes + copy full context prompt — one command                |
-| **New Review**                  | Discard everything, start over                                           |
-| **Submit Review**               | Copy feedback prompt to clipboard (for the agent to apply your comments) |
-| **Export Review**               | Save review as `tmp/review-<timestamp>.md`                               |
-| **Copy Comment**                | Copy one comment block from thread icon                                  |
-| **Next Changed File** (`alt+]`) | Cycle through diff editors                                               |
-| **Copy Review Prompt**          | Prompt teaching agent how to review your diff                            |
-| **Copy Follow-up Prompt**       | Short instruction for next conversation round                            |
-| **Copy Full Context Prompt**    | Review guidelines + mechanics + diff                                     |
+| Command                         | What it does                                           |
+| ------------------------------- | ------------------------------------------------------ |
+| **Start Review**                | Pick diff scope, open first diff editor + sidebar      |
+| **Quick Agent Review**          | All changes + copy full context prompt in one step     |
+| **New Review**                  | Discard everything, start over                         |
+| **Show Changed Files**          | Focus the sidebar file tree                            |
+| **Submit Review**               | Copy feedback prompt to clipboard                      |
+| **Export Review**               | Save `tmp/review-<timestamp>.md`                       |
+| **Copy Comment**                | Copy single comment block                              |
+| **Next Changed File** (`alt+]`) | Cycle through files, skipping already-viewed           |
+| **Toggle File Viewed**          | Mark/unmark a file as reviewed                         |
+| **Copy Review Prompt**          | Agent mechanics + diff (for agent to review your code) |
+| **Copy Follow-up Prompt**       | Short "continue the conversation" instruction          |
+| **Copy Full Context Prompt**    | Guidelines + mechanics + diff                          |
+
+---
+
+## Sidebar
+
+The `$(comment-discussion)` icon in the activity bar opens **Local Reviewer**. Shows:
+
+- All changed files with M/A/D/R status badges
+- `(N)` comment count per file
+- `$(pass)` icon for reviewed files
+- Click any file → opens its diff editor
 
 ---
 
@@ -99,7 +105,7 @@ Create `tmp/review-guidelines.md` to set your review style:
 - No console.log in production code
 ```
 
-Included automatically with **Copy Full Context Prompt**.
+Included automatically with **Copy Full Context Prompt** and **Quick Agent Review**.
 
 ---
 
@@ -113,6 +119,30 @@ tmp/
   agent-comments/              ← agent writes new comments here
   agent-replies/               ← agent writes replies here
 ```
+
+---
+
+## Agent Protocol
+
+Agent leaves comments by writing files:
+
+**New comment:** `tmp/agent-comments/<any-name>.json`
+
+```json
+{
+  "filePath": "src/api.ts",
+  "lineNumber": 41,
+  "text": "No error handling here."
+}
+```
+
+**Reply to comment:** `tmp/agent-replies/<commentId>.json`
+
+```json
+{ "commentId": "<id>", "text": "Done. Added try/catch." }
+```
+
+Extension detects files instantly (file watcher) — no reload, no paste needed from the agent side.
 
 ---
 
@@ -142,15 +172,15 @@ You                          Extension                        Agent
 
 ```bash
 npm run compile     # type-check
-npm run watch       # compile on save (for F5 dev)
-npm test            # 122 tests via @vscode/test-electron
+npm run watch       # compile on save (use with F5)
+npm test            # 131 tests via @vscode/test-electron
 F5                  # launch Extension Development Host
 ```
 
-See [AGENTS.md](./AGENTS.md) for the full dev/release process.
+See [AGENTS.md](./AGENTS.md) for full dev/release process.
 
 ---
 
 ## Roadmap
 
-See [docs/ROADMAP.md](./docs/ROADMAP.md) for improvement ideas and future directions.
+See [docs/ROADMAP.md](./docs/ROADMAP.md). Next major feature: **MCP server** for zero-copy-paste agent integration.
