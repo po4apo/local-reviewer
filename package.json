@@ -278,13 +278,13 @@
         "when": "local-reviewer:reviewActive"
       },
       {
-        "command": "editor.action.nextCommentThread",
+        "command": "editor.action.nextCommentThreadAction",
         "key": "alt+j",
         "mac": "alt+j",
         "when": "local-reviewer:reviewActive && editorFocus"
       },
       {
-        "command": "editor.action.previousCommentThread",
+        "command": "editor.action.previousCommentThreadAction",
         "key": "alt+k",
         "mac": "alt+k",
         "when": "local-reviewer:reviewActive && editorFocus"
