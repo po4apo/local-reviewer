@@ -13,30 +13,30 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This p
 ### Added
 
 - **Sidebar file tree** — activity bar icon `$(comment-discussion)`, shows changed files with M/A/D/R status badges and unresolved comment counts
-- **Viewed state** — mark files as reviewed with `$(eye)` toggle; `alt+l` skips already-viewed files
+- **Viewed state** — mark files as reviewed; navigation skips already-viewed files
 - **Resolve comments** — `$(pass)` icon collapses and marks a comment resolved
 - **Agent review prompts** — 3 new commands: `Copy Review Prompt`, `Copy Follow-up Prompt`, `Copy Full Context Prompt`
-- **`Quick Agent Review`** — one command: opens diff + copies full context prompt to clipboard
+- **`Quick Agent Review`** — one command: opens diff + copies full context prompt
 - **`tmp/review-guidelines.md`** — auto-included in Full Context Prompt if present
-- **Agent-initiated comments** — watcher on `tmp/agent-comments/*.json`; comments appear live
+- **Agent-initiated comments** — watcher on `tmp/agent-comments/*.json`; appear live
 - **Notification batching** — agent replies grouped into a single toast (800ms debounce)
 - **Timestamps in output** — comment and reply times shown in MD export
 - **Status bar** — shows `N comments · M/T files reviewed`
 - **Empty state** — sidebar shows clickable Start Review / Quick Agent Review links
-- **Comment picker fix** — `commentingRangeProvider` scoped to review files only (no more "which extension?" prompt)
-- **`setContext local-reviewer:reviewActive`** — submit/export/prompt commands hidden from palette when no review active
-- **Vim-style keybindings** — `alt+j` next thread, `alt+k` prev thread, `alt+l` next file
+- **`setContext local-reviewer:reviewActive`** — commands hidden from palette when no review active
+- **Vim-style keybindings** — `alt+j` next thread, `alt+k` prev thread, `alt+l` next file, `alt+h` prev file
+- **Previous Changed File** command
 - **Pre-created agent directories** — `tmp/agent-comments/` and `tmp/agent-replies/` created on prompt copy
-- **Absolute paths in agent prompt** — agent gets full workspace path, not relative `tmp/`
+- **Absolute paths in agent prompt** — agent gets full workspace path
 
 ### Changed
 
 - `openDiffEditors` opens only the first file; sidebar handles navigation (no more flashing)
-- `promptGenerator`: review prompt is conservative — comment/ask only, no code changes
-- `outputBuilder`: includes author name and ISO timestamps on comments and replies
-- `loadSession`: normalises old sessions (adds `replies: []`, `resolved: false`, `viewedFiles: []`)
-- `getGitService`: waits for `vscode.git` to reach `initialized` state before querying repos
+- Agent review prompt stripped of full diff — sends file list + `local-review.json` path instead (saves ~90% tokens)
+- Prompt explains reply mechanism: `agent-replies/` files are consumed and merged into `local-review.json`
+- `getGitService`: waits for `vscode.git` to reach `initialized` state (fixes Kiro / slow-start environments)
 - `activate()`: git init runs async, doesn't block extension activation
+- Comment picker fix — `commentingRangeProvider` scoped to review files only (no more "which extension?" prompt)
 
 ### Fixed
 
@@ -47,8 +47,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This p
 - `closeDiffEditors` matches full path not suffix — prevents false tab closes
 - `runTests.ts` handles VS Code 1.131+ macOS binary rename (`Electron` → `Code`)
 - Activity bar icon now visible — removed `when: workspaceHasGit` that was hiding the container
-- `Show Changed Files` command works — uses `workbench.view.extension.*` + `createTreeView` with `getParent()`
-- `vscode.git` not found in Kiro — waits for git API state change instead of timing out immediately
+- `Show Changed Files` command works — uses `createTreeView` with `getParent()` for `reveal()`
+- `vscode.git` not found in Kiro — waits for git API state change instead of timing out
 
 ---
 
