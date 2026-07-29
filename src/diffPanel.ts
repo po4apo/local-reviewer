@@ -363,6 +363,18 @@ export class DiffPanel implements vscode.Disposable {
 
   /** Cycles through diff editors, skipping viewed files if any unviewed remain. */
   async goToNextFile(viewedFiles?: string[]): Promise<void> {
+    await this._goToFile(1, viewedFiles);
+  }
+
+  /** Cycles backwards through diff editors. */
+  async goToPrevFile(viewedFiles?: string[]): Promise<void> {
+    await this._goToFile(-1, viewedFiles);
+  }
+
+  private async _goToFile(
+    direction: 1 | -1,
+    viewedFiles?: string[],
+  ): Promise<void> {
     if (this._openedFiles.length === 0) {
       vscode.window.showInformationMessage(
         'No review in progress. Run "Start Review" first.',
@@ -374,7 +386,6 @@ export class DiffPanel implements vscode.Disposable {
     const unviewed = this._openedFiles.filter((f) => !viewed.has(f));
     const candidates = unviewed.length > 0 ? unviewed : this._openedFiles;
 
-    // Find current file in the candidate list
     const activeUri = vscode.window.activeTextEditor?.document.uri;
     let currentIndex = -1;
     if (activeUri) {
@@ -388,7 +399,10 @@ export class DiffPanel implements vscode.Disposable {
       }
     }
 
-    const nextFile = candidates[(currentIndex + 1) % candidates.length];
+    const nextIndex =
+      (((currentIndex + direction) % candidates.length) + candidates.length) %
+      candidates.length;
+    const nextFile = candidates[nextIndex];
     if (!nextFile) {
       return;
     }

@@ -81,6 +81,11 @@
         "category": "Local Reviewer"
       },
       {
+        "command": "local-reviewer.previousChangedFile",
+        "title": "Previous Changed File",
+        "category": "Local Reviewer"
+      },
+      {
         "command": "local-reviewer.saveComment",
         "title": "Save Comment",
         "category": "Local Reviewer"
@@ -257,6 +262,10 @@
           "when": "local-reviewer:reviewActive"
         },
         {
+          "command": "local-reviewer.previousChangedFile",
+          "when": "local-reviewer:reviewActive"
+        },
+        {
           "command": "local-reviewer.copyReviewPrompt",
           "when": "local-reviewer:reviewActive"
         },
@@ -275,6 +284,12 @@
         "command": "local-reviewer.nextChangedFile",
         "key": "alt+l",
         "mac": "alt+l",
+        "when": "local-reviewer:reviewActive"
+      },
+      {
+        "command": "local-reviewer.previousChangedFile",
+        "key": "alt+h",
+        "mac": "alt+h",
         "when": "local-reviewer:reviewActive"
       },
       {

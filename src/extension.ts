@@ -668,6 +668,19 @@ export async function activate(
       },
     ),
 
+    vscode.commands.registerCommand(
+      "local-reviewer.previousChangedFile",
+      async () => {
+        if (!_diffPanel) {
+          vscode.window.showInformationMessage(
+            'No active review. Run "Start Review" first.',
+          );
+          return;
+        }
+        await _diffPanel.goToPrevFile(_session?.viewedFiles);
+      },
+    ),
+
     // ── Resolve Comment ───────────────────────────────────────────────────
     vscode.commands.registerCommand(
       "local-reviewer.resolveComment",
