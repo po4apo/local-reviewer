@@ -170,38 +170,46 @@ export async function activate(
 
   if (workspaceRoot) {
     await ensureTmpGitignored(workspaceRoot);
-    const gitSvc = await getGitService(log);
-    if (gitSvc) {
-      log(`git service ready, rootUri=${gitSvc.rootUri.fsPath}`);
-      const contentProvider = new GitContentProvider(gitSvc);
-      context.subscriptions.push(
-        vscode.workspace.registerTextDocumentContentProvider(
-          "local-reviewer-git",
-          contentProvider,
-        ),
-        contentProvider,
-      );
-      _diffPanel = new DiffPanel(gitSvc, contentProvider);
-      context.subscriptions.push(_diffPanel);
 
-      // Auto-restore previous session silently — no prompt, just continue
-      if (jsonPath) {
-        const existing = loadSession(jsonPath);
-        if (existing && existing.comments.length > 0) {
-          log(`auto-restoring ${existing.comments.length} comment(s)`);
-          _session = existing;
-          await _diffPanel.openDiffEditors(existing.scope);
-          _diffPanel.attachCommentThreads(_session);
-          _fileTreeProvider?.update(_session, _diffPanel);
-          updateStatusBar();
-          vscode.window.showInformationMessage(
-            `Local Reviewer: Restored ${existing.comments.length} comment(s). Run "New Review" to start fresh.`,
-          );
+    // Defer git setup slightly to allow vscode.git to initialize first
+    // (matches GitHub PR extension pattern of deferring heavy init)
+    const initGit = async () => {
+      const gitSvc = await getGitService(log);
+      if (gitSvc) {
+        log(`git service ready, rootUri=${gitSvc.rootUri.fsPath}`);
+        const contentProvider = new GitContentProvider(gitSvc);
+        context.subscriptions.push(
+          vscode.workspace.registerTextDocumentContentProvider(
+            "local-reviewer-git",
+            contentProvider,
+          ),
+          contentProvider,
+        );
+        _diffPanel = new DiffPanel(gitSvc, contentProvider);
+        context.subscriptions.push(_diffPanel);
+
+        // Auto-restore previous session silently — no prompt, just continue
+        if (jsonPath) {
+          const existing = loadSession(jsonPath);
+          if (existing && existing.comments.length > 0) {
+            log(`auto-restoring ${existing.comments.length} comment(s)`);
+            _session = existing;
+            await _diffPanel.openDiffEditors(existing.scope);
+            _diffPanel.attachCommentThreads(_session);
+            _fileTreeProvider?.update(_session, _diffPanel);
+            updateStatusBar();
+            vscode.window.showInformationMessage(
+              `Local Reviewer: Restored ${existing.comments.length} comment(s). Run "New Review" to start fresh.`,
+            );
+          }
         }
+      } else {
+        log("git service unavailable — no git repo detected");
       }
-    } else {
-      log("git service unavailable — no git repo detected");
-    }
+    };
+
+    // Run immediately but don't block activation
+    initGit().catch((err) => log(`git init error: ${String(err)}`));
   }
 
   context.subscriptions.push(

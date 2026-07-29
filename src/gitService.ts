@@ -237,7 +237,14 @@ export async function getGitService(
 
   const gitExt = vscode.extensions.getExtension<GitExtension>("vscode.git");
   if (!gitExt) {
-    emit("getGitService: vscode.git extension not found");
+    emit("getGitService: vscode.git extension not found — trying activation");
+    // Some IDEs (Kiro) may not have it pre-loaded; try activating all git-like extensions
+    const allExts = vscode.extensions.all.filter(
+      (e) => e.id.toLowerCase().includes("git") && !e.id.includes("gitlens"),
+    );
+    emit(
+      `getGitService: candidate extensions: ${allExts.map((e) => e.id).join(", ")}`,
+    );
     return undefined;
   }
 
@@ -247,18 +254,43 @@ export async function getGitService(
   }
 
   const api = gitExt.exports.getAPI(1);
+
+  // Wait for API to be initialized if it isn't yet
+  if ((api as unknown as { state: string }).state !== "initialized") {
+    emit(
+      `getGitService: git API state=${(api as unknown as { state: string }).state}, waiting for initialized`,
+    );
+    await new Promise<void>((resolve) => {
+      const disposable = (
+        api as unknown as {
+          onDidChangeState: (cb: (state: string) => void) => {
+            dispose(): void;
+          };
+        }
+      ).onDidChangeState((state: string) => {
+        if (state === "initialized") {
+          disposable.dispose();
+          resolve();
+        }
+      });
+      // Also set a 3s max wait
+      setTimeout(() => {
+        disposable.dispose();
+        resolve();
+      }, 3000);
+    });
+  }
+
   emit(
     `getGitService: git API obtained, repositories.length=${api.repositories.length}`,
   );
 
-  // If repos already available, use immediately
   if (api.repositories.length > 0) {
     const repo = api.repositories[0];
     emit(`getGitService: using repo rootUri=${repo.rootUri.fsPath}`);
     return new VsCodeGitService(repo);
   }
 
-  // Wait for the git extension to discover a repo (event-driven with timeout)
   emit(
     `getGitService: no repos yet, waiting up to ${REPO_DISCOVERY_TIMEOUT_MS}ms for onDidOpenRepository`,
   );
