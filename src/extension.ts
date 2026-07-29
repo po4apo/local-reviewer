@@ -101,6 +101,18 @@ function mutateSession(
 
 // ─── .gitignore helper ────────────────────────────────────────────────────────
 
+async function ensureAgentDirs(workspaceRoot: string): Promise<void> {
+  const fs = require("fs");
+  const p = require("path");
+  const dirs = [
+    p.join(workspaceRoot, "tmp", "agent-comments"),
+    p.join(workspaceRoot, "tmp", "agent-replies"),
+  ];
+  for (const dir of dirs) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
 async function ensureTmpGitignored(workspaceRoot: string): Promise<void> {
   const gitignorePath = path.join(workspaceRoot, ".gitignore");
   try {
@@ -307,7 +319,12 @@ export async function activate(
             _diffPanel.rawDiff,
             scope,
             guidelines,
+            workspaceRoot ?? undefined,
           );
+          // Pre-create agent directories so agent doesn't fail on first write
+          if (workspaceRoot) {
+            await ensureAgentDirs(workspaceRoot);
+          }
           await vscode.env.clipboard.writeText(prompt);
           vscode.window.showInformationMessage(
             "Local Reviewer: Review prompt copied — paste into your agent to start reviewing.",
@@ -740,7 +757,11 @@ export async function activate(
           const prompt = generateReviewPrompt(
             _diffPanel.rawDiff,
             _session.scope,
+            workspaceRoot ?? undefined,
           );
+          if (workspaceRoot) {
+            await ensureAgentDirs(workspaceRoot);
+          }
           await vscode.env.clipboard.writeText(prompt);
           vscode.window.showInformationMessage(
             "Local Reviewer: Review prompt copied to clipboard.",
@@ -797,7 +818,11 @@ export async function activate(
             _diffPanel.rawDiff,
             _session.scope,
             guidelines,
+            workspaceRoot ?? undefined,
           );
+          if (workspaceRoot) {
+            await ensureAgentDirs(workspaceRoot);
+          }
           await vscode.env.clipboard.writeText(prompt);
           vscode.window.showInformationMessage(
             "Local Reviewer: Full context prompt copied to clipboard.",

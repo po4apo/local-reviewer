@@ -15,22 +15,47 @@ function formatScope(scope: ReviewScope): string {
   }
 }
 
-const MECHANICS = `## How to leave comments
+/**
+ * Generates the Review Prompt — mechanics + diff.
+ * Teaches the agent how to review and leave comments via local-reviewer.
+ */
+export function generateReviewPrompt(
+  rawDiff: string,
+  scope: ReviewScope,
+  workspaceRoot?: string,
+): string {
+  const commentsDir = workspaceRoot
+    ? `${workspaceRoot}/tmp/agent-comments`
+    : `tmp/agent-comments`;
+  const repliesDir = workspaceRoot
+    ? `${workspaceRoot}/tmp/agent-replies`
+    : `tmp/agent-replies`;
+  const reviewFile = workspaceRoot
+    ? `${workspaceRoot}/tmp/local-review.json`
+    : `tmp/local-review.json`;
 
-Write one file per comment to \`tmp/agent-comments/\`:
-- Filename: any unique name ending in \`.json\`
+  const mechanics = `## How to leave comments
+
+Create the directory if it doesn't exist, then write one file per comment to \`${commentsDir}/\`:
+- Filename: any unique name ending in \`.json\` (e.g. \`comment-1.json\`, \`api-error.json\`)
+- **lineNumber is 0-indexed** (line 1 in the editor = lineNumber 0)
 - Format:
 \`\`\`json
-{ "filePath": "<relative-path>", "lineNumber": <0-indexed>, "text": "your comment or question" }
+{ "filePath": "<workspace-relative-path>", "lineNumber": <0-indexed-line-number>, "text": "your comment or question" }
+\`\`\`
+
+Example:
+\`\`\`json
+{ "filePath": "src/api.ts", "lineNumber": 41, "text": "This function doesn't handle network errors." }
 \`\`\`
 
 ## How to reply to existing comments
 
-Write one file per reply to \`tmp/agent-replies/\`:
+Write one file per reply to \`${repliesDir}/\`:
 - Filename: \`<commentId>.json\`
 - Format:
 \`\`\`json
-{ "commentId": "<id>", "text": "your reply" }
+{ "commentId": "<id from local-review.json>", "text": "your reply" }
 \`\`\`
 
 ## Important
@@ -42,17 +67,9 @@ Write one file per reply to \`tmp/agent-replies/\`:
 
 ## Review state
 
-The current review state (all comments + replies) is at: \`tmp/local-review.json\`
+The current review state is at: \`${reviewFile}\`
 Re-read it for follow-up rounds instead of asking to paste again.`;
 
-/**
- * Generates the Review Prompt — mechanics + diff.
- * Teaches the agent how to review and leave comments via local-reviewer.
- */
-export function generateReviewPrompt(
-  rawDiff: string,
-  scope: ReviewScope,
-): string {
   const lines: string[] = [
     "You are an AI code reviewer. Review the diff below and leave inline comments.",
     "",
@@ -60,7 +77,7 @@ export function generateReviewPrompt(
     "If something looks wrong or unclear, ask in a comment rather than fixing it.",
     "If there are existing comment threads in the review state, reply to those first before adding new ones.",
     "",
-    MECHANICS,
+    mechanics,
     "",
     "---",
     "",
@@ -97,6 +114,7 @@ export function generateFullContextPrompt(
   rawDiff: string,
   scope: ReviewScope,
   guidelines: string | null,
+  workspaceRoot?: string,
 ): string {
   const parts: string[] = [];
 
@@ -104,6 +122,6 @@ export function generateFullContextPrompt(
     parts.push("## Review Guidelines", "", guidelines.trim(), "", "---", "");
   }
 
-  parts.push(generateReviewPrompt(rawDiff, scope));
+  parts.push(generateReviewPrompt(rawDiff, scope, workspaceRoot));
   return parts.join("\n");
 }
