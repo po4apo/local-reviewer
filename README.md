@@ -177,10 +177,10 @@ npm test            # 131 tests via @vscode/test-electron
 F5                  # launch Extension Development Host
 ```
 
-See [AGENTS.md](./AGENTS.md) for full dev/release process.
+See `AGENTS.md` for full dev/release process.
 
 ---
 
 ## Roadmap
 
-See [docs/ROADMAP.md](./docs/ROADMAP.md). Next major feature: **MCP server** for zero-copy-paste agent integration.
+See `docs/ROADMAP.md`. Next major feature: **MCP server** for zero-copy-paste agent integration.
