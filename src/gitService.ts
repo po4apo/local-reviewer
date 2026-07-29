@@ -238,13 +238,33 @@ export async function getGitService(
   const gitExt = vscode.extensions.getExtension<GitExtension>("vscode.git");
   if (!gitExt) {
     emit("getGitService: vscode.git extension not found — trying activation");
-    // Some IDEs (Kiro) may not have it pre-loaded; try activating all git-like extensions
     const allExts = vscode.extensions.all.filter(
       (e) => e.id.toLowerCase().includes("git") && !e.id.includes("gitlens"),
     );
     emit(
-      `getGitService: candidate extensions: ${allExts.map((e) => e.id).join(", ")}`,
+      `getGitService: candidate git extensions: ${allExts.map((e) => e.id).join(", ")}`,
     );
+    // Log total extension count to confirm extension host is fully loaded
+    emit(
+      `getGitService: total extensions loaded: ${vscode.extensions.all.length}`,
+    );
+    // Try waiting 2s then retry — Kiro may load vscode.git late
+    await new Promise<void>((resolve) => setTimeout(resolve, 2000));
+    const retryExt = vscode.extensions.getExtension<GitExtension>("vscode.git");
+    if (!retryExt) {
+      emit("getGitService: vscode.git still not found after retry");
+      return undefined;
+    }
+    emit("getGitService: vscode.git found after retry");
+    if (!retryExt.isActive) {
+      await retryExt.activate();
+    }
+    const retryApi = retryExt.exports.getAPI(1);
+    if (retryApi.repositories.length > 0) {
+      const r = retryApi.repositories[0];
+      emit(`getGitService: repo found after retry: ${r.rootUri.fsPath}`);
+      return new VsCodeGitService(r);
+    }
     return undefined;
   }
 
