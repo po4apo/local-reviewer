@@ -154,7 +154,10 @@ export async function activate(
       },
     ),
     vscode.commands.registerCommand("local-reviewer.focusFileTree", () => {
-      vscode.commands.executeCommand("local-reviewer.fileTree.focus");
+      // Open the activity bar container, then focus the specific view
+      vscode.commands.executeCommand(
+        "workbench.view.extension.local-reviewer-sidebar",
+      );
     }),
   );
 
@@ -234,7 +237,9 @@ export async function activate(
       }
       _fileTreeProvider?.update(_session, _diffPanel);
       // Auto-focus the sidebar so user sees the file list
-      vscode.commands.executeCommand("local-reviewer.fileTree.focus");
+      vscode.commands.executeCommand(
+        "workbench.view.extension.local-reviewer-sidebar",
+      );
     }),
 
     // ── Quick Agent Review — one command does everything ──────────────────
