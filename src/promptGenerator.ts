@@ -24,6 +24,13 @@ export function generateReviewPrompt(
   scope: ReviewScope,
   workspaceRoot?: string,
 ): string {
+  // Parse changed file list from diff (avoid embedding full diff — saves tokens)
+  const changedFiles = rawDiff
+    .split("\n")
+    .filter((l) => l.startsWith("+++ b/"))
+    .map((l) => l.slice(6).trim())
+    .filter((f) => f && f !== "/dev/null");
+  const uniqueFiles = [...new Set(changedFiles)];
   const commentsDir = workspaceRoot
     ? `${workspaceRoot}/tmp/agent-comments`
     : `tmp/agent-comments`;
@@ -71,7 +78,7 @@ The current review state is at: \`${reviewFile}\`
 Re-read it for follow-up rounds instead of asking to paste again.`;
 
   const lines: string[] = [
-    "You are an AI code reviewer. Review the diff below and leave inline comments.",
+    "You are an AI code reviewer. Review the changes below and leave inline comments.",
     "",
     "Your job is to **read and comment only** — do not make any code changes.",
     "If something looks wrong or unclear, ask in a comment rather than fixing it.",
@@ -81,13 +88,15 @@ Re-read it for follow-up rounds instead of asking to paste again.`;
     "",
     "---",
     "",
-    `## Diff to review (${formatScope(scope)})`,
+    `## Changes to review (${formatScope(scope)})`,
     "",
-    "```diff",
-    rawDiff.length > 100000
-      ? rawDiff.slice(0, 100000) + "\n\n[truncated — read full files via git]"
-      : rawDiff,
-    "```",
+    "**Changed files:**",
+    ...uniqueFiles.map((f) => `- \`${f}\``),
+    "",
+    `Read each file before commenting. If you need the full diff, run: \`git diff ${scope.kind === "staged" ? "--cached" : scope.kind === "uncommitted" ? "HEAD" : scope.kind === "commit" ? `${scope.sha}^ ${scope.sha}` : "HEAD"}\``,
+    "",
+    `The full review state (scope, comments, replies) is at: \`${workspaceRoot ? `${workspaceRoot}/tmp/local-review.json` : "tmp/local-review.json"}\``,
+    "Re-read this file before leaving comments so you don't duplicate existing threads.",
   ];
   return lines.join("\n");
 }

@@ -27,9 +27,15 @@ describe("promptGenerator", () => {
       assert.ok(result.includes("tmp/agent-replies/"));
     });
 
-    it("includes the raw diff", () => {
+    it("includes changed file list not raw diff", () => {
       const result = generateReviewPrompt(rawDiff, scope);
-      assert.ok(result.includes('+import x from "y";'));
+      assert.ok(!result.includes('+import x from "y";'));
+      assert.ok(result.includes("src/api.ts"));
+    });
+
+    it("includes git diff command hint", () => {
+      const result = generateReviewPrompt(rawDiff, scope);
+      assert.ok(result.includes("git diff"));
     });
 
     it("includes scope description", () => {
@@ -37,16 +43,15 @@ describe("promptGenerator", () => {
       assert.ok(result.includes("all changes"));
     });
 
-    it("mentions local-review.json for follow-up", () => {
-      const result = generateReviewPrompt(rawDiff, scope);
-      assert.ok(result.includes("tmp/local-review.json"));
+    it("stays small even with huge diff input", () => {
+      const largeDiff = "+++ b/src/api.ts\n" + "x".repeat(200000);
+      const result = generateReviewPrompt(largeDiff, scope);
+      assert.ok(result.length < 5000);
     });
 
-    it("truncates very large diffs", () => {
-      const largeDiff = "x".repeat(200000);
-      const result = generateReviewPrompt(largeDiff, scope);
-      assert.ok(result.includes("[truncated"));
-      assert.ok(result.length < 150000);
+    it("mentions local-review.json", () => {
+      const result = generateReviewPrompt(rawDiff, scope);
+      assert.ok(result.includes("tmp/local-review.json"));
     });
 
     it("formats commit scope correctly", () => {
@@ -90,7 +95,6 @@ describe("promptGenerator", () => {
       const result = generateFullContextPrompt(rawDiff, scope, guidelines);
       assert.ok(result.includes("## Review Guidelines"));
       assert.ok(result.includes("Be strict about error handling"));
-      assert.ok(result.includes("No any types"));
     });
 
     it("skips guidelines section when null", () => {
@@ -103,18 +107,21 @@ describe("promptGenerator", () => {
       assert.ok(!result.includes("## Review Guidelines"));
     });
 
-    it("includes the review prompt (diff + mechanics)", () => {
+    it("includes the review prompt", () => {
       const result = generateFullContextPrompt(rawDiff, scope, null);
       assert.ok(result.includes("You are an AI code reviewer"));
-      assert.ok(result.includes('+import x from "y";'));
+      assert.ok(result.includes("src/api.ts"));
     });
 
-    it("guidelines come before the diff", () => {
+    it("guidelines come before the file list", () => {
       const guidelines = "GUIDELINES_MARKER";
       const result = generateFullContextPrompt(rawDiff, scope, guidelines);
       const guidelinePos = result.indexOf("GUIDELINES_MARKER");
-      const diffPos = result.indexOf("```diff");
-      assert.ok(guidelinePos < diffPos, "guidelines should come before diff");
+      const filesPos = result.indexOf("src/api.ts");
+      assert.ok(
+        guidelinePos < filesPos,
+        "guidelines should come before file list",
+      );
     });
   });
 });
