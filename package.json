@@ -243,6 +243,30 @@
         {
           "command": "local-reviewer.unresolveComment",
           "when": "false"
+        },
+        {
+          "command": "local-reviewer.submitReview",
+          "when": "local-reviewer:reviewActive"
+        },
+        {
+          "command": "local-reviewer.exportReview",
+          "when": "local-reviewer:reviewActive"
+        },
+        {
+          "command": "local-reviewer.nextChangedFile",
+          "when": "local-reviewer:reviewActive"
+        },
+        {
+          "command": "local-reviewer.copyReviewPrompt",
+          "when": "local-reviewer:reviewActive"
+        },
+        {
+          "command": "local-reviewer.copyFollowUpPrompt",
+          "when": "local-reviewer:reviewActive"
+        },
+        {
+          "command": "local-reviewer.copyFullContextPrompt",
+          "when": "local-reviewer:reviewActive"
         }
       ]
     },

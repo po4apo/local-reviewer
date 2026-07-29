@@ -145,9 +145,9 @@ export class VsCodeGitService implements GitService {
         try {
           const absPath = `${absoluteRoot}/${f}`;
           const fileDiff = await this.repo.diffBetween(ref1, ref2, absPath);
-          // fileDiff is the hunk text only — prefix with git diff header so
-          // extractDiffSnippet can find the file by name
-          return fileDiff ? `--- a/${f}\n+++ b/${f}\n${fileDiff}` : "";
+          return fileDiff
+            ? `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n${fileDiff}`
+            : "";
         } catch {
           return "";
         }
@@ -157,6 +157,11 @@ export class VsCodeGitService implements GitService {
   }
 
   async getChangedFiles(scope: ReviewScope): Promise<string[]> {
+    // staged/uncommitted: parse file paths from the diff string
+    if (scope.kind === "staged" || scope.kind === "uncommitted") {
+      const raw = await this.getRawDiff(scope);
+      return this._parseFilesFromDiff(raw);
+    }
     const changes = await this._getChanges(scope);
     return changes.map((c: unknown) => {
       const change = c as { uri: vscode.Uri; originalUri: vscode.Uri };
@@ -164,12 +169,26 @@ export class VsCodeGitService implements GitService {
     });
   }
 
+  /** Parse file paths from a raw unified diff string. */
+  private _parseFilesFromDiff(raw: string): string[] {
+    const files: string[] = [];
+    for (const line of raw.split("\n")) {
+      // "+++ b/path/to/file" — the new-side path
+      if (line.startsWith("+++ b/")) {
+        const f = line.slice(6).trim();
+        if (f && f !== "/dev/null") {
+          files.push(f);
+        }
+      }
+    }
+    return [...new Set(files)]; // deduplicate
+  }
+
   private async _getChanges(scope: ReviewScope): Promise<unknown[]> {
     switch (scope.kind) {
       case "staged":
-        return this.repo.diff(true) as unknown as unknown[];
       case "uncommitted":
-        return this.repo.diff(false) as unknown as unknown[];
+        return []; // handled by getChangedFiles directly
       case "all_changes": {
         const base = await this.getBaseBranch();
         const mergeBase = await this.getMergeBase(base, "HEAD");

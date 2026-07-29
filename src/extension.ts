@@ -55,8 +55,18 @@ function updateStatusBar(): void {
   }
   if (!_session) {
     _statusBar.hide();
+    vscode.commands.executeCommand(
+      "setContext",
+      "local-reviewer:reviewActive",
+      false,
+    );
     return;
   }
+  vscode.commands.executeCommand(
+    "setContext",
+    "local-reviewer:reviewActive",
+    true,
+  );
   const total = _session.comments.length;
   const unresolved = _session.comments.filter((c) => !c.resolved).length;
   const viewed = (_session.viewedFiles ?? []).length;
@@ -482,9 +492,14 @@ export async function activate(
 
           mutateSession((s) => updateComment(s, commentId, newText), jsonPath);
 
-          // Update the displayed comment and switch back to Preview
           vsComment.body = new vscode.MarkdownString(newText);
           vsComment.mode = vscode.CommentMode.Preview;
+          const updatedComment = _session?.comments.find(
+            (c) => c.id === commentId,
+          );
+          if (updatedComment && _diffPanel) {
+            _diffPanel.updateThread(commentId, updatedComment);
+          }
           log(`saveEditedComment: updated ${commentId}`);
         } catch (err) {
           log(`saveEditedComment: ERROR — ${String(err)}`);
@@ -662,8 +677,13 @@ export async function activate(
             return;
           }
           mutateSession((s) => resolveComment(s, commentId, false), jsonPath);
-          // Re-attach to restore expanded state
-          _diffPanel.attachCommentThreads(_session!);
+          // Re-render just this single thread, not all threads
+          const updatedComment = _session?.comments.find(
+            (c) => c.id === commentId,
+          );
+          if (updatedComment) {
+            _diffPanel.updateThread(commentId, updatedComment);
+          }
           log(`unresolveComment: unresolved ${commentId}`);
         } catch (err) {
           log(`unresolveComment: ERROR — ${String(err)}`);
@@ -868,13 +888,13 @@ export async function activate(
       new vscode.RelativePattern(workspaceRoot, "tmp/agent-comments/*.json"),
     );
 
-    const processCommentFile = (uri: vscode.Uri) => {
+    const processCommentFile = (fileUri: vscode.Uri) => {
       try {
         if (!_session || !jsonPath || !_diffPanel) {
           return;
         }
 
-        const filePath = uri.fsPath;
+        const filePath = fileUri.fsPath;
         const fs = require("fs");
         const raw = fs.readFileSync(filePath, "utf8");
         const parsed = JSON.parse(raw) as {
@@ -912,8 +932,20 @@ export async function activate(
 
         mutateSession((s) => addComment(s, comment), jsonPath);
 
-        // Render the new thread
-        _diffPanel.attachCommentThreads(_session!);
+        // Seal a new thread for this comment only (not full re-render)
+        // Find the diff URIs for this file to anchor to the right side
+        const diffEntry = _diffPanel.getDiffUris(parsed.filePath);
+        const uri = diffEntry
+          ? diffEntry[1]
+          : vscode.Uri.joinPath(_diffPanel.gitSvc.rootUri, parsed.filePath);
+        const position = new vscode.Position(comment.lineNumber, 0);
+        const range = new vscode.Range(position, position);
+        const thread = _diffPanel.commentController.createCommentThread(
+          uri,
+          range,
+          [],
+        );
+        _diffPanel.sealThread(thread, comment);
 
         // Delete the consumed file
         fs.unlinkSync(filePath);

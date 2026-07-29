@@ -411,18 +411,20 @@ export class DiffPanel implements vscode.Disposable {
 
   /** Close all diff editor tabs opened by this review. */
   async closeDiffEditors(): Promise<void> {
+    const root = this.gitSvc.rootUri.fsPath;
     const tabs = vscode.window.tabGroups.all
       .flatMap((g) => g.tabs)
       .filter((t) => {
         const input = t.input as { modified?: vscode.Uri } | undefined;
-        return (
-          input?.modified?.scheme === "file" &&
-          this._openedFiles.some((f) =>
-            input?.modified?.fsPath.endsWith(f.replace(/\//g, path.sep)),
-          )
-        );
+        if (input?.modified?.scheme !== "file") {
+          return false;
+        }
+        // Match full path: rootUri/filePath — avoids false positives from shared basename
+        return this._openedFiles.some((f) => {
+          const expectedPath = path.join(root, f);
+          return input?.modified?.fsPath === expectedPath;
+        });
       });
-
     for (const tab of tabs) {
       await vscode.window.tabGroups.close(tab);
     }
