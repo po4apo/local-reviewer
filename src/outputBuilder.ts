@@ -42,9 +42,13 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
     "```json",
     '{ "commentId": "<id>", "text": "Done — brief description of what you did" }',
     "```",
-    "One file per comment. I will see your replies instantly in my editor.",
+    "One file per comment. My editor detects each file instantly, merges the reply into `tmp/local-review.json`, and deletes the reply file.",
+    "**Do not look in `tmp/agent-replies/` for your own replies** — they are moved to `tmp/local-review.json` automatically.",
     "",
-    "The review file is at: `tmp/local-review.json` (re-read it for follow-up rounds instead of asking me to paste again).",
+    "## For follow-up rounds",
+    "",
+    "Re-read `tmp/local-review.json` — it contains the complete conversation: your original comments, my replies, and all agent replies so far.",
+    "Do not ask me to paste the review again. Just read the file directly.",
     "",
   ];
 
