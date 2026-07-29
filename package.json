@@ -273,19 +273,20 @@
     "keybindings": [
       {
         "command": "local-reviewer.nextChangedFile",
-        "key": "alt+]",
-        "mac": "alt+]"
+        "key": "alt+l",
+        "mac": "alt+l",
+        "when": "local-reviewer:reviewActive"
       },
       {
         "command": "editor.action.nextCommentThread",
-        "key": "alt+n",
-        "mac": "alt+n",
+        "key": "alt+j",
+        "mac": "alt+j",
         "when": "local-reviewer:reviewActive && editorFocus"
       },
       {
         "command": "editor.action.previousCommentThread",
-        "key": "alt+shift+n",
-        "mac": "alt+shift+n",
+        "key": "alt+k",
+        "mac": "alt+k",
         "when": "local-reviewer:reviewActive && editorFocus"
       }
     ]
