@@ -234,9 +234,7 @@ export async function activate(
       }
       _fileTreeProvider?.update(_session, _diffPanel);
       // Auto-focus the sidebar so user sees the file list
-      vscode.commands.executeCommand(
-        "workbench.view.extension.local-reviewer-sidebar",
-      );
+      await _fileTreeProvider?.focus();
     }),
 
     // ── Quick Agent Review — one command does everything ──────────────────

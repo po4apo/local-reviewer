@@ -100,23 +100,27 @@ export class ReviewFileTreeProvider
     return this._treeView;
   }
 
-  /** Focus the sidebar panel — only works if createView() was called first. */
+  /** Focus the sidebar panel programmatically. */
   async focus(): Promise<void> {
-    if (this._treeView && this._session && this._diffPanel) {
-      // Reveal the first item to force the panel open
-      const items = this.getChildren();
-      if (items.length > 0) {
-        await this._treeView.reveal(items[0], {
-          select: false,
-          focus: false,
-          expand: false,
-        });
-      }
-    }
-    // Always try the workbench command as fallback
-    vscode.commands.executeCommand(
+    // Open the activity bar container — always works regardless of tree state
+    await vscode.commands.executeCommand(
       "workbench.view.extension.local-reviewer-sidebar",
     );
+    // If tree has items, reveal the first to ensure it's visible
+    if (this._treeView) {
+      const items = this.getChildren();
+      if (items.length > 0) {
+        try {
+          await this._treeView.reveal(items[0], {
+            select: false,
+            focus: false,
+            expand: false,
+          });
+        } catch {
+          // reveal can fail if view is not yet rendered — ignore
+        }
+      }
+    }
   }
 
   update(session: ReviewSession | null, diffPanel: DiffPanel | null): void {

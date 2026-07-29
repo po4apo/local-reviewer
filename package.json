@@ -29,11 +29,16 @@
       "local-reviewer-sidebar": [
         {
           "id": "local-reviewer.fileTree",
-          "name": "Changed Files",
-          "when": "workspaceHasGit"
+          "name": "Changed Files"
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "local-reviewer.fileTree",
+        "contents": "No review in progress.\n[Start Review](command:local-reviewer.startReview)\n[Quick Agent Review](command:local-reviewer.quickAgentReview)"
+      }
+    ],
     "commands": [
       {
         "command": "local-reviewer.startReview",
