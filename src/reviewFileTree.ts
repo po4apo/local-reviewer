@@ -86,6 +86,11 @@ export class ReviewFileTreeProvider
   // Expose the TreeView so extension.ts can call .reveal() for focus
   private _treeView: vscode.TreeView<FileTreeItem> | null = null;
 
+  /** Required by VS Code for reveal() to work — flat list so always returns null. */
+  getParent(_element: FileTreeItem): vscode.ProviderResult<FileTreeItem> {
+    return null;
+  }
+
   /** Call once after construction to create and register the tree view. */
   createView(): vscode.TreeView<FileTreeItem> {
     this._treeView = vscode.window.createTreeView("local-reviewer.fileTree", {
