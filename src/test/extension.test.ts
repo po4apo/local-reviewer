@@ -22,6 +22,21 @@ describe("Extension", () => {
     }
   });
 
+  it("registers quickAgentReview command", async () => {
+    const commands = await vscode.commands.getCommands(true);
+    assert.ok(commands.includes("local-reviewer.quickAgentReview"));
+  });
+
+  it("quickAgentReview does not throw with no git repo", async () => {
+    let threw = false;
+    try {
+      await vscode.commands.executeCommand("local-reviewer.quickAgentReview");
+    } catch {
+      threw = true;
+    }
+    assert.strictEqual(threw, false);
+  });
+
   it("submitReview shows a message when no active review", async () => {
     let threw = false;
     try {

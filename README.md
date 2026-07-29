@@ -37,15 +37,17 @@ Submit Review → paste prompt into agent chat → agent applies feedback
 
 ### 2. AI agent reviews your code
 
-You wrote code. You want the agent to review it.
+You wrote code. You want the agent to review it. One command.
 
 ```
-Start Review → pick "All changes" (or staged/committed)
-Copy Review Prompt (or Copy Full Context Prompt with guidelines)
-Paste into agent → agent writes comments to tmp/agent-comments/
-Comments appear instantly in your diff editors
-Reply to any you disagree with
+Quick Agent Review
+  → Opens diff editors (all changes vs main, no picker)
+  → Reads tmp/review-guidelines.md if it exists
+  → Copies full context prompt to clipboard
+Paste into your agent → agent writes comments → they appear instantly in VS Code
 ```
+
+Create `tmp/review-guidelines.md` once per project to set your review style — it gets included automatically every time.
 
 ### 3. Multi-round conversation
 
@@ -74,6 +76,7 @@ New Review → confirm discard → pick new diff → clean slate
 | Command                         | What it does                                                             |
 | ------------------------------- | ------------------------------------------------------------------------ |
 | **Start Review**                | Pick diff scope, open diff editors                                       |
+| **Quick Agent Review**          | Open all changes + copy full context prompt — one command                |
 | **New Review**                  | Discard everything, start over                                           |
 | **Submit Review**               | Copy feedback prompt to clipboard (for the agent to apply your comments) |
 | **Export Review**               | Save review as `tmp/review-<timestamp>.md`                               |

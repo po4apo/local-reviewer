@@ -182,6 +182,72 @@ export async function activate(
       _diffPanel.attachCommentThreads(_session);
     }),
 
+    // ── Quick Agent Review — one command does everything ──────────────────
+    // Start Review (all changes, no picker) + copy full context prompt
+    vscode.commands.registerCommand(
+      "local-reviewer.quickAgentReview",
+      async () => {
+        try {
+          if (!_diffPanel) {
+            vscode.window.showErrorMessage(
+              "Local Reviewer: No git repository found.",
+            );
+            return;
+          }
+
+          const scope = { kind: "all_changes" as const };
+
+          // Keep existing comments — just update scope
+          if (_session) {
+            _session = { ..._session, scope };
+            if (jsonPath) {
+              saveSession(_session, jsonPath);
+            }
+          } else {
+            _session = createSession(scope);
+            if (jsonPath) {
+              saveSession(_session, jsonPath);
+            }
+          }
+
+          updateStatusBar();
+          await _diffPanel.openDiffEditors(scope);
+          _diffPanel.attachCommentThreads(_session);
+
+          // Read guidelines if they exist
+          let guidelines: string | null = null;
+          if (workspaceRoot) {
+            const guidelinesPath = require("path").join(
+              workspaceRoot,
+              "tmp",
+              "review-guidelines.md",
+            );
+            try {
+              guidelines = require("fs").readFileSync(guidelinesPath, "utf8");
+            } catch {
+              /* fine */
+            }
+          }
+
+          const prompt = generateFullContextPrompt(
+            _diffPanel.rawDiff,
+            scope,
+            guidelines,
+          );
+          await vscode.env.clipboard.writeText(prompt);
+          vscode.window.showInformationMessage(
+            "Local Reviewer: Review prompt copied — paste into your agent to start reviewing.",
+          );
+          log("quickAgentReview: done");
+        } catch (err) {
+          log(`quickAgentReview: ERROR — ${String(err)}`);
+          vscode.window.showErrorMessage(
+            `Local Reviewer: Quick Agent Review failed — ${String(err)}`,
+          );
+        }
+      },
+    ),
+
     // ── New Review (replaces clearReview) ─────────────────────────────────
     // Discards all comments and starts completely fresh
     vscode.commands.registerCommand("local-reviewer.newReview", async () => {
