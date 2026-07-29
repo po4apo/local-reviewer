@@ -128,13 +128,10 @@ export async function activate(
   );
   context.subscriptions.push(_statusBar);
 
-  // ─ Sidebar tree view ────────────────────────────────────────────────────
+  // ─ Sidebar tree view (using createTreeView for .reveal() focus support) ──
   _fileTreeProvider = new ReviewFileTreeProvider();
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider(
-      "local-reviewer.fileTree",
-      _fileTreeProvider,
-    ),
+    _fileTreeProvider.createView(),
     _fileTreeProvider,
     vscode.commands.registerCommand(
       "local-reviewer.openFileDiff",
@@ -153,12 +150,12 @@ export async function activate(
         }
       },
     ),
-    vscode.commands.registerCommand("local-reviewer.focusFileTree", () => {
-      // Open the activity bar container, then focus the specific view
-      vscode.commands.executeCommand(
-        "workbench.view.extension.local-reviewer-sidebar",
-      );
-    }),
+    vscode.commands.registerCommand(
+      "local-reviewer.focusFileTree",
+      async () => {
+        await _fileTreeProvider?.focus();
+      },
+    ),
   );
 
   if (workspaceRoot) {

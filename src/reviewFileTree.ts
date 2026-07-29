@@ -23,11 +23,9 @@ export class FileTreeItem extends vscode.TreeItem {
     super(path.basename(filePath), vscode.TreeItemCollapsibleState.None);
 
     this.tooltip = filePath;
-    this.description =
-      path.dirname(filePath) === "." ? "" : path.dirname(filePath);
     this.resourceUri = vscode.Uri.joinPath(diffPanel.gitSvc.rootUri, filePath);
 
-    // Icon: viewed = check, has comments = comment, else file with status color
+    // Icon: viewed = check, has unresolved comments = comment bubble, else status dot
     if (isViewed) {
       this.iconPath = new vscode.ThemeIcon(
         "pass",
@@ -47,22 +45,20 @@ export class FileTreeItem extends vscode.TreeItem {
       this.iconPath = new vscode.ThemeIcon("file");
     }
 
-    // Show comment count + status badge in description
+    // Build description: directory path + status badge + comment count
     const parts: string[] = [];
-    if (this.description) {
-      parts.push(this.description as string);
+    const dir = path.dirname(filePath);
+    if (dir !== ".") {
+      parts.push(dir);
     }
-    const statusLabel = status ? `[${status}]` : "";
-    const countLabel = commentCount > 0 ? `(${commentCount})` : "";
-    if (statusLabel) {
-      parts.push(statusLabel);
+    if (status) {
+      parts.push(`[${status}]`);
     }
-    if (countLabel) {
-      parts.push(countLabel);
+    if (commentCount > 0) {
+      parts.push(`(${commentCount})`);
     }
-    this.description = parts.join(" ");
+    this.description = parts.join(" ") || undefined;
 
-    // Click → open diff
     this.command = {
       command: "local-reviewer.openFileDiff",
       title: "Open Diff",
@@ -87,6 +83,37 @@ export class ReviewFileTreeProvider
   private _session: ReviewSession | null = null;
   private _diffPanel: DiffPanel | null = null;
 
+  // Expose the TreeView so extension.ts can call .reveal() for focus
+  private _treeView: vscode.TreeView<FileTreeItem> | null = null;
+
+  /** Call once after construction to create and register the tree view. */
+  createView(): vscode.TreeView<FileTreeItem> {
+    this._treeView = vscode.window.createTreeView("local-reviewer.fileTree", {
+      treeDataProvider: this,
+      showCollapseAll: false,
+    });
+    return this._treeView;
+  }
+
+  /** Focus the sidebar panel — only works if createView() was called first. */
+  async focus(): Promise<void> {
+    if (this._treeView && this._session && this._diffPanel) {
+      // Reveal the first item to force the panel open
+      const items = this.getChildren();
+      if (items.length > 0) {
+        await this._treeView.reveal(items[0], {
+          select: false,
+          focus: false,
+          expand: false,
+        });
+      }
+    }
+    // Always try the workbench command as fallback
+    vscode.commands.executeCommand(
+      "workbench.view.extension.local-reviewer-sidebar",
+    );
+  }
+
   update(session: ReviewSession | null, diffPanel: DiffPanel | null): void {
     this._session = session;
     this._diffPanel = diffPanel;
@@ -105,7 +132,7 @@ export class ReviewFileTreeProvider
     const viewedFiles = new Set(this._session.viewedFiles ?? []);
     const fileStatuses = this._session.fileStatuses ?? {};
 
-    // Count comments (non-resolved) per file
+    // Count unresolved comments per file
     const commentCounts = new Map<string, number>();
     for (const c of this._session.comments) {
       if (!c.resolved) {
@@ -128,7 +155,9 @@ export class ReviewFileTreeProvider
   refresh(): void {
     this._onDidChangeTreeData.fire();
   }
+
   dispose(): void {
+    this._treeView?.dispose();
     this._onDidChangeTreeData.dispose();
   }
 }
