@@ -253,6 +253,25 @@ export async function getGitService(
     const retryExt = vscode.extensions.getExtension<GitExtension>("vscode.git");
     if (!retryExt) {
       emit("getGitService: vscode.git still not found after retry");
+      // Fall back to child_process git — works in any IDE with git in PATH
+      const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri;
+      if (!workspaceRoot) {
+        emit("getGitService: no workspace folder open");
+        return undefined;
+      }
+      // Verify git is available and this is a git repo
+      const { code } = await exec(
+        "git rev-parse --show-toplevel",
+        workspaceRoot.fsPath,
+      );
+      if (code !== 0) {
+        emit("getGitService: git not found or not a git repo");
+        return undefined;
+      }
+      emit(
+        `getGitService: using child_process fallback, rootUri=${workspaceRoot.fsPath}`,
+      );
+      return new ChildProcessGitService(workspaceRoot);
       return undefined;
     }
     emit("getGitService: vscode.git found after retry");
@@ -346,4 +365,135 @@ export async function getGitService(
     `getGitService: repo discovered via event, rootUri=${repo.rootUri.fsPath}`,
   );
   return new VsCodeGitService(repo);
+}
+
+// ─── child_process fallback (works when vscode.git is unavailable e.g. Kiro) ─
+
+async function exec(
+  cmd: string,
+  cwd: string,
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  return new Promise((resolve) => {
+    require("child_process").exec(
+      cmd,
+      { cwd, maxBuffer: 50 * 1024 * 1024 },
+      (err: Error | null, stdout: string, stderr: string) => {
+        resolve({
+          stdout: stdout ?? "",
+          stderr: stderr ?? "",
+          code: (err as unknown as { code?: number })?.code ?? (err ? 1 : 0),
+        });
+      },
+    );
+  });
+}
+
+export class ChildProcessGitService implements GitService {
+  constructor(readonly rootUri: vscode.Uri) {}
+
+  private get cwd(): string {
+    return this.rootUri.fsPath;
+  }
+
+  async getBranches(): Promise<string[]> {
+    const { stdout } = await exec(
+      "git branch --format=%(refname:short)",
+      this.cwd,
+    );
+    return stdout
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  async getCurrentBranch(): Promise<string> {
+    const { stdout } = await exec("git branch --show-current", this.cwd);
+    return stdout.trim() || "HEAD";
+  }
+
+  async getBaseBranch(): Promise<string> {
+    const branches = await this.getBranches();
+    if (branches.includes("main")) {
+      return "main";
+    }
+    if (branches.includes("master")) {
+      return "master";
+    }
+    return branches[0] ?? "main";
+  }
+
+  async getCommits(base: string): Promise<CommitInfo[]> {
+    const current = await this.getCurrentBranch();
+    const { stdout } = await exec(
+      `git log ${base}..${current} --pretty=format:%H%x00%s --max-count=100`,
+      this.cwd,
+    );
+    return stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [hash, ...rest] = line.split("\x00");
+        const sha = hash.trim();
+        return {
+          sha,
+          shortSha: sha.slice(0, 7),
+          label: `${sha.slice(0, 7)} ${rest.join("\x00").trim()}`,
+        };
+      });
+  }
+
+  async getRawDiff(scope: ReviewScope): Promise<string> {
+    const { stdout } = await exec(
+      `git diff ${await this._diffArgs(scope)} --unified=3`,
+      this.cwd,
+    );
+    return stdout;
+  }
+
+  async getChangedFiles(scope: ReviewScope): Promise<string[]> {
+    const { stdout } = await exec(
+      `git diff ${await this._diffArgs(scope)} --name-only`,
+      this.cwd,
+    );
+    return stdout
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  async getFileAtRef(ref: string, filePath: string): Promise<string> {
+    const { stdout, code } = await exec(
+      `git show ${ref}:${filePath}`,
+      this.cwd,
+    );
+    return code === 0 ? stdout : "";
+  }
+
+  async getMergeBase(ref1: string, ref2: string): Promise<string> {
+    const { stdout, code } = await exec(
+      `git merge-base ${ref1} ${ref2}`,
+      this.cwd,
+    );
+    return code === 0 ? stdout.trim() : ref1;
+  }
+
+  private async _diffArgs(scope: ReviewScope): Promise<string> {
+    switch (scope.kind) {
+      case "staged":
+        return "--cached";
+      case "uncommitted":
+        return "HEAD";
+      case "commit":
+        return `${scope.sha}^ ${scope.sha}`;
+      case "all_changes": {
+        const base = await this.getBaseBranch();
+        const mb = await this.getMergeBase(base, "HEAD");
+        return `${mb}..HEAD`;
+      }
+      case "base_branch": {
+        const mb = await this.getMergeBase(scope.branch, "HEAD");
+        return `${mb}..HEAD`;
+      }
+    }
+  }
 }

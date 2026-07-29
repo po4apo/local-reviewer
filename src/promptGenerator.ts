@@ -56,6 +56,8 @@ Example:
 { "filePath": "src/api.ts", "lineNumber": 41, "text": "This function doesn't handle network errors." }
 \`\`\`
 
+**What happens:** The editor watches \`${commentsDir}/\`. When your file appears, it reads it, adds the comment to the review, and **deletes the file automatically**. This is expected — it means the comment was received. Do not re-create the file if it disappears.
+
 ## How to reply to existing comments
 
 Write one file per reply to \`${repliesDir}/\`:
@@ -64,6 +66,8 @@ Write one file per reply to \`${repliesDir}/\`:
 \`\`\`json
 { "commentId": "<id from local-review.json>", "text": "your reply" }
 \`\`\`
+
+**What happens:** Same — the editor watches \`${repliesDir}/\`. Your reply file will be read, merged into \`${reviewFile}\`, and deleted. This is expected — it means the reply was received. Do not re-create deleted files.
 
 ## Important
 
@@ -75,7 +79,8 @@ Write one file per reply to \`${repliesDir}/\`:
 ## Review state
 
 The current review state is at: \`${reviewFile}\`
-Re-read it for follow-up rounds instead of asking to paste again.`;
+This is the single source of truth. All comments and replies end up here.
+Re-read it before leaving comments to avoid duplicating existing threads.`;
 
   const lines: string[] = [
     "You are an AI code reviewer. Review the changes below and leave inline comments.",
