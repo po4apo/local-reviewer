@@ -21,7 +21,7 @@
         {
           "id": "local-reviewer-sidebar",
           "title": "Local Reviewer",
-          "icon": "$(code-review)"
+          "icon": "resources/icon.svg"
         }
       ]
     },
