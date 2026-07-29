@@ -109,6 +109,23 @@
         "icon": "$(copy)"
       },
       {
+        "command": "local-reviewer.resolveComment",
+        "title": "Resolve Comment",
+        "category": "Local Reviewer",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "local-reviewer.unresolveComment",
+        "title": "Unresolve Comment",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.toggleFileViewed",
+        "title": "Toggle File Viewed",
+        "category": "Local Reviewer",
+        "icon": "$(eye)"
+      },
+      {
         "command": "local-reviewer.copyReviewPrompt",
         "title": "Copy Review Prompt",
         "category": "Local Reviewer"
@@ -125,6 +142,29 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "local-reviewer.focusFileTree",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.startReview",
+          "when": "view == local-reviewer.fileTree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "local-reviewer.toggleFileViewed",
+          "when": "view == local-reviewer.fileTree",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "local-reviewer.toggleFileViewed",
+          "when": "view == local-reviewer.fileTree && viewItem =~ /local-reviewer-file/",
+          "group": "inline"
+        }
+      ],
       "comments/commentThread/context": [
         {
           "command": "local-reviewer.saveComment",
@@ -139,13 +179,18 @@
           "when": "comment =~ /local-reviewer-comment/"
         },
         {
-          "command": "local-reviewer.editComment",
+          "command": "local-reviewer.resolveComment",
           "group": "inline@2",
+          "when": "comment =~ /local-reviewer-comment/ && commentThread != resolved"
+        },
+        {
+          "command": "local-reviewer.editComment",
+          "group": "inline@3",
           "when": "comment =~ /local-reviewer-comment/ && commentThread =~ /local-reviewer-thread/"
         },
         {
           "command": "local-reviewer.deleteComment",
-          "group": "inline@3",
+          "group": "inline@4",
           "when": "comment =~ /local-reviewer-comment/"
         }
       ],
@@ -184,6 +229,14 @@
         },
         {
           "command": "local-reviewer.deleteComment",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.resolveComment",
+          "when": "false"
+        },
+        {
+          "command": "local-reviewer.unresolveComment",
           "when": "false"
         }
       ]

@@ -238,6 +238,33 @@ export class DiffPanel implements vscode.Disposable {
     }
   }
 
+  /** Parses file statuses (M/A/D/R) from the raw diff header lines. */
+  parseFileStatuses(): Record<string, "M" | "A" | "D" | "R"> {
+    const statuses: Record<string, "M" | "A" | "D" | "R"> = {};
+    const lines = this._rawDiff.split("\n");
+    let currentFile = "";
+    for (const line of lines) {
+      if (line.startsWith("diff --git ")) {
+        const m = line.match(/^diff --git a\/(.+) b\/(.+)$/);
+        currentFile = m?.[2] ?? m?.[1] ?? "";
+        statuses[currentFile] = "M"; // default
+      } else if (line.startsWith("new file mode")) {
+        if (currentFile) {
+          statuses[currentFile] = "A";
+        }
+      } else if (line.startsWith("deleted file mode")) {
+        if (currentFile) {
+          statuses[currentFile] = "D";
+        }
+      } else if (line.startsWith("rename to ")) {
+        if (currentFile) {
+          statuses[currentFile] = "R";
+        }
+      }
+    }
+    return statuses;
+  }
+
   attachCommentThreads(session: ReviewSession): void {
     this.clearThreads();
     for (const comment of session.comments) {
@@ -311,8 +338,20 @@ export class DiffPanel implements vscode.Disposable {
     this._threads.clear();
   }
 
-  /** Cycles through diff editors (not plain files). */
-  async goToNextFile(): Promise<void> {
+  /**
+   * Marks a thread as resolved (collapsed, grayed out).
+   */
+  resolveThread(commentId: string): void {
+    const thread = this._threads.get(commentId);
+    if (!thread) {
+      return;
+    }
+    thread.state = vscode.CommentThreadState.Resolved;
+    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
+  }
+
+  /** Cycles through diff editors, skipping viewed files if any unviewed remain. */
+  async goToNextFile(viewedFiles?: string[]): Promise<void> {
     if (this._openedFiles.length === 0) {
       vscode.window.showInformationMessage(
         'No review in progress. Run "Start Review" first.',
@@ -320,29 +359,31 @@ export class DiffPanel implements vscode.Disposable {
       return;
     }
 
-    // Find current file from the active editor URI (works for both sides of diff)
+    const viewed = new Set(viewedFiles ?? []);
+    const unviewed = this._openedFiles.filter((f) => !viewed.has(f));
+    const candidates = unviewed.length > 0 ? unviewed : this._openedFiles;
+
+    // Find current file in the candidate list
     const activeUri = vscode.window.activeTextEditor?.document.uri;
     let currentIndex = -1;
-
     if (activeUri) {
       const relativePath = vscode.workspace.asRelativePath(activeUri, false);
-      currentIndex = this._openedFiles.indexOf(relativePath);
-
-      // Also check if active URI matches the old (git scheme) side
+      currentIndex = candidates.indexOf(relativePath);
       if (currentIndex === -1) {
         const parsed = parseGitUri(activeUri);
         if (parsed) {
-          currentIndex = this._openedFiles.indexOf(parsed.filePath);
+          currentIndex = candidates.indexOf(parsed.filePath);
         }
       }
     }
 
-    const nextIndex = (currentIndex + 1) % this._openedFiles.length;
-    const nextFile = this._openedFiles[nextIndex];
-    const diffEntry = this._diffUris.get(nextFile);
+    const nextFile = candidates[(currentIndex + 1) % candidates.length];
+    if (!nextFile) {
+      return;
+    }
 
+    const diffEntry = this._diffUris.get(nextFile);
     if (diffEntry) {
-      // Re-open the diff editor for that file
       await vscode.commands.executeCommand(
         "vscode.diff",
         diffEntry[0],
@@ -350,7 +391,6 @@ export class DiffPanel implements vscode.Disposable {
         `${path.basename(nextFile)} (Review)`,
       );
     } else {
-      // Fallback: open the plain file
       await vscode.window.showTextDocument(
         vscode.Uri.joinPath(this.gitSvc.rootUri, nextFile),
         { preview: false },

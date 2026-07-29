@@ -239,8 +239,12 @@ describe("outputBuilder — replies", () => {
       ],
     });
     const result = buildMd(session, "");
-    assert.ok(result.includes("**Agent:** Done, added try/catch."));
-    assert.ok(result.includes("**You:** Also handle timeout."));
+    assert.ok(
+      result.includes("**Agent**") && result.includes("Done, added try/catch."),
+    );
+    assert.ok(
+      result.includes("**You**") && result.includes("Also handle timeout."),
+    );
   });
 
   it("includes comment id as HTML comment for agent reference", () => {

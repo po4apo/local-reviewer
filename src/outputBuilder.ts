@@ -53,6 +53,10 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
   }
 
   for (const c of session.comments) {
+    const ts = new Date(c.createdAt)
+      .toISOString()
+      .slice(0, 16)
+      .replace("T", " ");
     lines.push(
       `## \`${c.filePath}\` · line ${c.lineNumber + 1}`,
       `<!-- commentId: ${c.id} -->`,
@@ -70,12 +74,16 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
       );
     }
 
-    lines.push("Comment:", "", c.text, "");
+    lines.push(`Comment: _(${c.author ?? "You"} · ${ts})_`, "", c.text, "");
 
     // Include existing replies in the thread
     if ((c.replies ?? []).length > 0) {
       for (const r of c.replies) {
-        lines.push(`> **${r.author}:** ${r.text}`, "");
+        const rts = new Date(r.createdAt)
+          .toISOString()
+          .slice(0, 16)
+          .replace("T", " ");
+        lines.push(`> **${r.author}** _(${rts})_: ${r.text}`, "");
       }
     }
 

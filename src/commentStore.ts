@@ -51,6 +51,33 @@ export function addReply(
   };
 }
 
+export function resolveComment(
+  session: ReviewSession,
+  commentId: string,
+  resolved: boolean,
+): ReviewSession {
+  return {
+    ...session,
+    comments: session.comments.map((c) =>
+      c.id === commentId ? { ...c, resolved } : c,
+    ),
+  };
+}
+
+export function toggleFileViewed(
+  session: ReviewSession,
+  filePath: string,
+): ReviewSession {
+  const viewed = session.viewedFiles ?? [];
+  const isViewed = viewed.includes(filePath);
+  return {
+    ...session,
+    viewedFiles: isViewed
+      ? viewed.filter((f) => f !== filePath)
+      : [...viewed, filePath],
+  };
+}
+
 export function createSession(scope: ReviewScope): ReviewSession {
   return {
     version: 1,
@@ -73,9 +100,12 @@ export function loadSession(filePath: string): ReviewSession | null {
     const session = parsed as ReviewSession;
     return {
       ...session,
+      viewedFiles: session.viewedFiles ?? [],
+      fileStatuses: session.fileStatuses ?? {},
       comments: session.comments.map((c) => ({
         ...c,
         replies: c.replies ?? [],
+        resolved: c.resolved ?? false,
       })),
     };
   } catch {

@@ -18,6 +18,8 @@ import {
   updateComment,
   deleteComment,
   createSession,
+  resolveComment,
+  toggleFileViewed,
 } from "./commentStore";
 import { buildOutput, buildSingleCommentOutput } from "./outputBuilder";
 import {
@@ -55,8 +57,18 @@ function updateStatusBar(): void {
     _statusBar.hide();
     return;
   }
-  const n = _session.comments.length;
-  _statusBar.text = `$(comment) ${n} ${n === 1 ? "comment" : "comments"}`;
+  const total = _session.comments.length;
+  const unresolved = _session.comments.filter((c) => !c.resolved).length;
+  const viewed = (_session.viewedFiles ?? []).length;
+  const total_files = _diffPanel?.openedFiles.length ?? 0;
+  const statusParts = [];
+  if (total > 0) {
+    statusParts.push(`${unresolved} comment${unresolved === 1 ? "" : "s"}`);
+  }
+  if (total_files > 0) {
+    statusParts.push(`${viewed}/${total_files} files`);
+  }
+  _statusBar.text = `$(comment) ${statusParts.join(" · ") || "Review active"}`;
   _statusBar.tooltip = "Local Reviewer — click to submit";
   _statusBar.command = "local-reviewer.submitReview";
   _statusBar.show();
@@ -214,7 +226,15 @@ export async function activate(
       log(`startReview: session id=${_session?.createdAt}`);
       await _diffPanel.openDiffEditors(scope);
       _diffPanel.attachCommentThreads(_session);
+      // Persist file statuses from the diff
+      if (jsonPath && _session) {
+        const fileStatuses = _diffPanel.parseFileStatuses();
+        _session = { ..._session, fileStatuses };
+        saveSession(_session, jsonPath);
+      }
       _fileTreeProvider?.update(_session, _diffPanel);
+      // Auto-focus the sidebar so user sees the file list
+      vscode.commands.executeCommand("local-reviewer.fileTree.focus");
     }),
 
     // ── Quick Agent Review — one command does everything ──────────────────
@@ -604,7 +624,77 @@ export async function activate(
           );
           return;
         }
-        await _diffPanel.goToNextFile();
+        await _diffPanel.goToNextFile(_session?.viewedFiles);
+      },
+    ),
+
+    // ── Resolve Comment ───────────────────────────────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.resolveComment",
+      (vsComment: vscode.Comment) => {
+        try {
+          if (!_session || !jsonPath) {
+            return;
+          }
+          const commentId = vsComment?.contextValue?.split("::")[1];
+          if (!commentId) {
+            return;
+          }
+          mutateSession((s) => resolveComment(s, commentId, true), jsonPath);
+          _diffPanel?.resolveThread(commentId);
+          log(`resolveComment: resolved ${commentId}`);
+        } catch (err) {
+          log(`resolveComment: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Unresolve Comment ─────────────────────────────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.unresolveComment",
+      (vsComment: vscode.Comment) => {
+        try {
+          if (!_session || !jsonPath || !_diffPanel) {
+            return;
+          }
+          const commentId = vsComment?.contextValue?.split("::")[1];
+          if (!commentId) {
+            return;
+          }
+          mutateSession((s) => resolveComment(s, commentId, false), jsonPath);
+          // Re-attach to restore expanded state
+          _diffPanel.attachCommentThreads(_session!);
+          log(`unresolveComment: unresolved ${commentId}`);
+        } catch (err) {
+          log(`unresolveComment: ERROR — ${String(err)}`);
+        }
+      },
+    ),
+
+    // ── Toggle File Viewed ────────────────────────────────────────────────
+    vscode.commands.registerCommand(
+      "local-reviewer.toggleFileViewed",
+      async (item?: { filePath?: string }) => {
+        try {
+          if (!_session || !jsonPath) {
+            return;
+          }
+          // Get file path from tree item arg or active editor
+          let filePath = item?.filePath;
+          if (!filePath) {
+            const activeUri = vscode.window.activeTextEditor?.document.uri;
+            if (activeUri) {
+              filePath = vscode.workspace.asRelativePath(activeUri, false);
+            }
+          }
+          if (!filePath) {
+            return;
+          }
+          mutateSession((s) => toggleFileViewed(s, filePath!), jsonPath);
+          log(`toggleFileViewed: ${filePath}`);
+        } catch (err) {
+          log(`toggleFileViewed: ERROR — ${String(err)}`);
+        }
       },
     ),
 
@@ -700,21 +790,32 @@ export async function activate(
       new vscode.RelativePattern(workspaceRoot, "tmp/agent-replies/*.json"),
     );
 
+    // Batching: collect reply counts, show one notification after quiet period
+    let _pendingReplyCount = 0;
+    let _batchTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushReplyNotification = () => {
+      if (_pendingReplyCount === 0) {
+        return;
+      }
+      const n = _pendingReplyCount;
+      _pendingReplyCount = 0;
+      vscode.window.showInformationMessage(
+        `Local Reviewer: Agent replied to ${n} comment${n === 1 ? "" : "s"}.`,
+      );
+    };
+
     const processReplyFile = (uri: vscode.Uri) => {
       try {
         if (!_session || !jsonPath) {
           return;
         }
-
         const filePath = uri.fsPath;
         const raw = require("fs").readFileSync(filePath, "utf8");
         const parsed = JSON.parse(raw) as { commentId?: string; text?: string };
-
         if (!parsed.commentId || !parsed.text) {
           log(`agent-reply: invalid file ${filePath}`);
           return;
         }
-
         log(`agent-reply: processing reply for ${parsed.commentId}`);
         const reply: Reply = {
           author: "Agent",
@@ -722,8 +823,6 @@ export async function activate(
           createdAt: Date.now(),
         };
         mutateSession((s) => addReply(s, parsed.commentId!, reply), jsonPath);
-
-        // Re-render the thread
         if (_diffPanel) {
           const comment = _session?.comments.find(
             (c) => c.id === parsed.commentId,
@@ -732,12 +831,13 @@ export async function activate(
             _diffPanel.updateThread(parsed.commentId!, comment);
           }
         }
-
-        // Delete the consumed reply file
         require("fs").unlinkSync(filePath);
-        vscode.window.showInformationMessage(
-          `Local Reviewer: Agent replied to a comment.`,
-        );
+        // Batch notification — reset timer on each reply
+        _pendingReplyCount++;
+        if (_batchTimer) {
+          clearTimeout(_batchTimer);
+        }
+        _batchTimer = setTimeout(flushReplyNotification, 800);
       } catch (err) {
         log(`agent-reply: ERROR — ${String(err)}`);
       }

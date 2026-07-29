@@ -33,6 +33,8 @@ export interface ReviewComment {
   readonly createdAt: number;
   /** Thread replies (reviewer follow-ups + agent responses) */
   readonly replies: Reply[];
+  /** Whether the reviewer has resolved/dismissed this comment */
+  readonly resolved?: boolean;
 }
 
 /** Full persisted state written to tmp/local-review.json */
@@ -41,6 +43,10 @@ export interface ReviewSession {
   readonly scope: ReviewScope;
   readonly comments: ReviewComment[];
   readonly createdAt: number;
+  /** Files the reviewer has marked as viewed */
+  readonly viewedFiles?: string[];
+  /** Git change status per file — populated during diff */
+  readonly fileStatuses?: Record<string, "M" | "A" | "D" | "R">;
 }
 
 /** Commit metadata from git log */

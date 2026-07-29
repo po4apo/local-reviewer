@@ -13,6 +13,8 @@ import {
   clearSession,
   loadAgentInbox,
   mergeAgentReplies,
+  resolveComment,
+  toggleFileViewed,
 } from "../commentStore";
 import type { ReviewComment, ReviewSession } from "../models";
 
@@ -350,6 +352,55 @@ describe("commentStore — replies", () => {
       fs.writeFileSync(tmpPath, "not json");
       assert.strictEqual(loadAgentInbox(tmpPath), null);
       fs.unlinkSync(tmpPath);
+    });
+  });
+});
+
+describe("commentStore — resolve + viewed", () => {
+  describe("resolveComment", () => {
+    it("marks a comment as resolved", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      const next = resolveComment(session, "c1", true);
+      assert.strictEqual(next.comments[0].resolved, true);
+    });
+
+    it("can unresolve a comment", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      session = resolveComment(session, "c1", true);
+      const next = resolveComment(session, "c1", false);
+      assert.strictEqual(next.comments[0].resolved, false);
+    });
+
+    it("does not mutate other comments", () => {
+      let session = createSession({ kind: "staged" });
+      session = addComment(session, makeComment({ id: "c1" }));
+      session = addComment(session, makeComment({ id: "c2" }));
+      const next = resolveComment(session, "c1", true);
+      assert.ok(!next.comments[1].resolved);
+    });
+  });
+
+  describe("toggleFileViewed", () => {
+    it("marks a file as viewed", () => {
+      const session = createSession({ kind: "staged" });
+      const next = toggleFileViewed(session, "src/api.ts");
+      assert.ok((next.viewedFiles ?? []).includes("src/api.ts"));
+    });
+
+    it("unmarks a viewed file", () => {
+      let session = createSession({ kind: "staged" });
+      session = toggleFileViewed(session, "src/api.ts");
+      const next = toggleFileViewed(session, "src/api.ts");
+      assert.ok(!(next.viewedFiles ?? []).includes("src/api.ts"));
+    });
+
+    it("can mark multiple files", () => {
+      let session = createSession({ kind: "staged" });
+      session = toggleFileViewed(session, "src/a.ts");
+      session = toggleFileViewed(session, "src/b.ts");
+      assert.strictEqual((session.viewedFiles ?? []).length, 2);
     });
   });
 });
