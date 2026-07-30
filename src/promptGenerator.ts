@@ -15,6 +15,21 @@ function formatScope(scope: ReviewScope): string {
   }
 }
 
+function formatScopeDetail(scope: ReviewScope): string {
+  switch (scope.kind) {
+    case "all_changes":
+      return "Scope: all changes from merge base to current working tree (`git diff $(git merge-base HEAD origin/main)..HEAD` or similar)";
+    case "staged":
+      return "Scope: staged changes only (`git diff --cached`)";
+    case "uncommitted":
+      return "Scope: all uncommitted changes vs HEAD (`git diff HEAD`)";
+    case "commit":
+      return `Scope: single commit — SHA \`${scope.sha}\` (${scope.label}) — comparing \`${scope.sha}^\` to \`${scope.sha}\``;
+    case "base_branch":
+      return `Scope: changes vs base branch \`${scope.branch}\` — comparing merge base of \`${scope.branch}\` and HEAD`;
+  }
+}
+
 /**
  * Generates the Review Prompt — mechanics + diff.
  * Teaches the agent how to review and leave comments via local-reviewer.
@@ -61,7 +76,7 @@ Example:
 ## How to reply to existing comments
 
 Write one file per reply to \`${repliesDir}/\`:
-- Filename: \`<commentId>.json\`
+- Filename: \`<timestamp>-<commentId>.json\` (e.g. \`1720000000000-<commentId>.json\`)
 - Format:
 \`\`\`json
 { "commentId": "<id from local-review.json>", "text": "your reply" }
@@ -88,6 +103,8 @@ Re-read it before leaving comments to avoid duplicating existing threads.`;
     "Your job is to **read and comment only** — do not make any code changes.",
     "If something looks wrong or unclear, ask in a comment rather than fixing it.",
     "If there are existing comment threads in the review state, reply to those first before adding new ones.",
+    "",
+    `**${formatScopeDetail(scope)}**`,
     "",
     mechanics,
     "",

@@ -43,7 +43,8 @@
       {
         "command": "local-reviewer.startReview",
         "title": "Start Review",
-        "category": "Local Reviewer"
+        "category": "Local Reviewer",
+        "icon": "$(play)"
       },
       {
         "command": "local-reviewer.openFileDiff",
@@ -149,6 +150,23 @@
         "command": "local-reviewer.copyFullContextPrompt",
         "title": "Copy Full Context Prompt",
         "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.toggleDiffLayout",
+        "title": "Toggle Diff Layout (Inline / Side by Side)",
+        "category": "Local Reviewer"
+      },
+      {
+        "command": "local-reviewer.toggleTreeLayout",
+        "title": "Toggle File Tree Layout (Flat / Tree)",
+        "category": "Local Reviewer",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "local-reviewer.refreshRepos",
+        "title": "Refresh Repositories",
+        "category": "Local Reviewer",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -158,12 +176,12 @@
           "when": "false"
         },
         {
-          "command": "local-reviewer.startReview",
+          "command": "local-reviewer.toggleTreeLayout",
           "when": "view == local-reviewer.fileTree",
           "group": "navigation@1"
         },
         {
-          "command": "local-reviewer.toggleFileViewed",
+          "command": "local-reviewer.refreshRepos",
           "when": "view == local-reviewer.fileTree",
           "group": "navigation@2"
         }
@@ -274,34 +292,69 @@
           "when": "local-reviewer:reviewActive"
         },
         {
+          "command": "local-reviewer.toggleDiffLayout",
+          "when": "local-reviewer:reviewActive"
+        },
+        {
           "command": "local-reviewer.copyFullContextPrompt",
           "when": "local-reviewer:reviewActive"
         }
       ]
     },
+    "configuration": {
+      "title": "Local Reviewer",
+      "properties": {
+        "localReviewer.diffLayout": {
+          "type": "string",
+          "enum": [
+            "inline",
+            "sideBySide"
+          ],
+          "default": "inline",
+          "description": "Diff view layout for code review. 'inline' shows unified diff; 'sideBySide' shows split diff."
+        }
+      }
+    },
     "keybindings": [
       {
+        "command": "local-reviewer.startReview",
+        "key": "alt+shift+n",
+        "mac": "alt+shift+n"
+      },
+      {
+        "command": "local-reviewer.submitReview",
+        "key": "alt+shift+enter",
+        "mac": "alt+shift+enter",
+        "when": "local-reviewer:reviewActive"
+      },
+      {
+        "command": "local-reviewer.toggleDiffLayout",
+        "key": "alt+shift+d",
+        "mac": "alt+shift+d",
+        "when": "local-reviewer:reviewActive"
+      },
+      {
         "command": "local-reviewer.nextChangedFile",
-        "key": "alt+l",
-        "mac": "alt+l",
+        "key": "alt+shift+l",
+        "mac": "alt+shift+l",
         "when": "local-reviewer:reviewActive"
       },
       {
         "command": "local-reviewer.previousChangedFile",
-        "key": "alt+h",
-        "mac": "alt+h",
+        "key": "alt+shift+h",
+        "mac": "alt+shift+h",
         "when": "local-reviewer:reviewActive"
       },
       {
         "command": "editor.action.nextCommentThreadAction",
-        "key": "alt+j",
-        "mac": "alt+j",
+        "key": "alt+shift+j",
+        "mac": "alt+shift+j",
         "when": "local-reviewer:reviewActive"
       },
       {
         "command": "editor.action.previousCommentThreadAction",
-        "key": "alt+k",
-        "mac": "alt+k",
+        "key": "alt+shift+k",
+        "mac": "alt+shift+k",
         "when": "local-reviewer:reviewActive"
       }
     ]

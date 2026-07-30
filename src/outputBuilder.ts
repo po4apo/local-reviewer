@@ -5,6 +5,21 @@ export const OUTPUT_FORMAT: "md" | "xml" = "md";
 
 // ─── MD builder ───────────────────────────────────────────────────────────────
 
+function formatGitDiffCommand(scope: ReviewScope): string {
+  switch (scope.kind) {
+    case "all_changes":
+      return "$(git merge-base HEAD origin/main || git merge-base HEAD main)..HEAD";
+    case "staged":
+      return "--cached";
+    case "uncommitted":
+      return "HEAD";
+    case "commit":
+      return `${scope.sha}^ ${scope.sha}`;
+    case "base_branch":
+      return `$(git merge-base HEAD ${scope.branch})..HEAD`;
+  }
+}
+
 function formatScope(scope: ReviewScope): string {
   switch (scope.kind) {
     case "all_changes":
@@ -20,12 +35,19 @@ function formatScope(scope: ReviewScope): string {
   }
 }
 
-export function buildMd(session: ReviewSession, overallNotes: string): string {
+export function buildMd(session: ReviewSession, _overallNotes: string): string {
   const commentCount = session.comments.length;
   const scope = formatScope(session.scope);
 
   const lines: string[] = [
-    `You are an AI agent that just made code changes. I reviewed ${scope} and left ${commentCount} inline comment${commentCount === 1 ? "" : "s"} below.`,
+    `You are an AI agent that just made code changes. I reviewed ${scope} and left ${commentCount} inline comment${commentCount === 1 ? "" : "s"}.`,
+    "",
+    "**Start by reading `tmp/local-review.json`** — it contains the full review state including all comments, replies, file paths, and line numbers.",
+    "Then read each changed file listed in the session's diff scope before addressing comments.",
+    "",
+    "To see the full diff, run: `git diff " +
+      formatGitDiffCommand(session.scope) +
+      "`",
     "",
     "For each comment:",
     "- The code snippet shows exactly which lines the comment refers to. Use it to locate the code unambiguously.",
@@ -37,7 +59,7 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
     "## Replying",
     "",
     "After completing the work, reply to each comment by creating a file in `tmp/agent-replies/`.",
-    "Filename: `<commentId>.json`",
+    "Filename: `<timestamp>-<commentId>.json` (e.g. `1720000000000-<commentId>.json`)",
     "Format:",
     "```json",
     '{ "commentId": "<id>", "text": "Done — brief description of what you did" }',
@@ -53,48 +75,6 @@ export function buildMd(session: ReviewSession, overallNotes: string): string {
     "Do not ask me to paste the review again. Just read the file directly.",
     "",
   ];
-
-  if (overallNotes.trim()) {
-    lines.push("## Overall feedback", "", overallNotes.trim(), "", "---", "");
-  }
-
-  for (const c of session.comments) {
-    const ts = new Date(c.createdAt)
-      .toISOString()
-      .slice(0, 16)
-      .replace("T", " ");
-    lines.push(
-      `## \`${c.filePath}\` · line ${c.lineNumber + 1}`,
-      `<!-- commentId: ${c.id} -->`,
-      "",
-    );
-
-    if (c.diffSnippet.trim()) {
-      lines.push(
-        "Code being referenced:",
-        "",
-        "```diff",
-        c.diffSnippet,
-        "```",
-        "",
-      );
-    }
-
-    lines.push(`Comment: _(${c.author ?? "You"} · ${ts})_`, "", c.text, "");
-
-    // Include existing replies in the thread
-    if ((c.replies ?? []).length > 0) {
-      for (const r of c.replies) {
-        const rts = new Date(r.createdAt)
-          .toISOString()
-          .slice(0, 16)
-          .replace("T", " ");
-        lines.push(`> **${r.author}** _(${rts})_: ${r.text}`, "");
-      }
-    }
-
-    lines.push("---", "");
-  }
 
   return lines.join("\n");
 }

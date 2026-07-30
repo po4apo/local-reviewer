@@ -7,16 +7,21 @@ import type { ReviewScope, ReviewSession, ReviewComment } from "./models";
 
 const SCHEME = "local-reviewer-git";
 
-export function buildGitUri(ref: string, filePath: string): vscode.Uri {
+export function buildGitUri(
+  ref: string,
+  filePath: string,
+  rootUri?: vscode.Uri,
+): vscode.Uri {
   return vscode.Uri.from({
     scheme: SCHEME,
     path: `/${encodeURIComponent(ref)}/${filePath}`,
+    query: rootUri ? `root=${encodeURIComponent(rootUri.fsPath)}` : undefined,
   });
 }
 
 function parseGitUri(
   uri: vscode.Uri,
-): { ref: string; filePath: string } | null {
+): { ref: string; filePath: string; rootFsPath?: string } | null {
   if (uri.scheme !== SCHEME) {
     return null;
   }
@@ -24,7 +29,13 @@ function parseGitUri(
   if (!encodedRef) {
     return null;
   }
-  return { ref: decodeURIComponent(encodedRef), filePath: rest.join("/") };
+  const params = new URLSearchParams(uri.query ?? "");
+  const root = params.get("root");
+  return {
+    ref: decodeURIComponent(encodedRef),
+    filePath: rest.join("/"),
+    rootFsPath: root ? decodeURIComponent(root) : undefined,
+  };
 }
 
 // ─── URI helpers ─────────────────────────────────────────────────────────────
@@ -44,6 +55,13 @@ export function resolveFilePathFromUri(
     return parsed?.filePath ?? "";
   }
   return vscode.workspace.asRelativePath(uri, false);
+}
+
+/** Extract the rootFsPath encoded in a local-reviewer-git:// URI, if present. */
+export function getRootFsPathFromGitUri(uri: vscode.Uri): string | undefined {
+  if (uri.scheme !== SCHEME) return undefined;
+  const parsed = parseGitUri(uri);
+  return parsed?.rootFsPath;
 }
 
 export class GitContentProvider implements vscode.TextDocumentContentProvider {
@@ -149,6 +167,11 @@ export function extractDiffSnippet(
 
 // ─── DiffPanel ────────────────────────────────────────────────────────────────
 
+const getSideBySide = (): boolean =>
+  vscode.workspace
+    .getConfiguration("localReviewer")
+    .get<string>("diffLayout", "inline") === "sideBySide";
+
 export class DiffPanel implements vscode.Disposable {
   private _disposables: vscode.Disposable[] = [];
   private _commentController: vscode.CommentController;
@@ -165,8 +188,12 @@ export class DiffPanel implements vscode.Disposable {
     readonly gitSvc: GitService, // public so extension.ts can access it
     _contentProvider: GitContentProvider,
   ) {
+    // Use a unique controller ID per repo root to avoid VS Code deduplication
+    const repoId = gitSvc.rootUri.fsPath
+      .replace(/[^a-zA-Z0-9]/g, "_")
+      .slice(-40);
     this._commentController = vscode.comments.createCommentController(
-      "local-reviewer",
+      `local-reviewer-${repoId}`,
       "Local Reviewer",
     );
 
@@ -185,8 +212,13 @@ export class DiffPanel implements vscode.Disposable {
         }
         // On file:// scheme, only allow on files in the active review
         if (document.uri.scheme === "file") {
-          const relPath = vscode.workspace.asRelativePath(document.uri, false);
-          if (this._openedFiles.includes(relPath)) {
+          const absPath = document.uri.fsPath;
+          const rootFsPath = this.gitSvc.rootUri.fsPath;
+          // Match by absolute path to avoid collisions across repos with same relative paths
+          const isInReview = this._openedFiles.some(
+            (f) => absPath === path.join(rootFsPath, f),
+          );
+          if (isInReview) {
             const lineCount = document.lineCount;
             return [new vscode.Range(0, 0, Math.max(lineCount - 1, 0), 0)];
           }
@@ -231,7 +263,7 @@ export class DiffPanel implements vscode.Disposable {
 
     // Build all diff URIs (used by the sidebar) but only open the first file
     for (const filePath of changedFiles) {
-      const oldUri = buildGitUri(oldRef, filePath);
+      const oldUri = buildGitUri(oldRef, filePath, this.gitSvc.rootUri);
       const newUri = vscode.Uri.joinPath(this.gitSvc.rootUri, filePath);
       this._diffUris.set(filePath, [oldUri, newUri]);
     }
@@ -245,6 +277,7 @@ export class DiffPanel implements vscode.Disposable {
         oldUri,
         newUri,
         `${path.basename(first)} (Review)`,
+        { renderSideBySide: getSideBySide() },
       );
     }
   }
@@ -414,6 +447,7 @@ export class DiffPanel implements vscode.Disposable {
         diffEntry[0],
         diffEntry[1],
         `${path.basename(nextFile)} (Review)`,
+        { renderSideBySide: getSideBySide() },
       );
     } else {
       await vscode.window.showTextDocument(

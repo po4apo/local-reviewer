@@ -227,11 +227,13 @@ export class VsCodeGitService implements GitService {
 const REPO_DISCOVERY_TIMEOUT_MS = 5000;
 
 /**
- * Gets the VsCodeGitService for the first workspace folder's repo.
- * Returns undefined if the git extension is unavailable or no repo is open.
+ * Gets a GitService for the given rootUri (or the first workspace folder if omitted).
+ * When vscode.git is available, finds the repo whose rootUri best matches the provided uri.
+ * Falls back to ChildProcessGitService when vscode.git is unavailable.
  */
 export async function getGitService(
   log?: (msg: string) => void,
+  rootUri?: vscode.Uri,
 ): Promise<GitService | undefined> {
   const emit = log ?? (() => {});
 
@@ -254,25 +256,27 @@ export async function getGitService(
     if (!retryExt) {
       emit("getGitService: vscode.git still not found after retry");
       // Fall back to child_process git — works in any IDE with git in PATH
-      const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri;
-      if (!workspaceRoot) {
+      const fallbackRoot =
+        rootUri ?? vscode.workspace.workspaceFolders?.[0]?.uri;
+      if (!fallbackRoot) {
         emit("getGitService: no workspace folder open");
         return undefined;
       }
       // Verify git is available and this is a git repo
       const { code } = await exec(
         "git rev-parse --show-toplevel",
-        workspaceRoot.fsPath,
+        fallbackRoot.fsPath,
       );
       if (code !== 0) {
         emit("getGitService: git not found or not a git repo");
         return undefined;
       }
       emit(
-        `getGitService: using child_process fallback, rootUri=${workspaceRoot.fsPath}`,
+        `getGitService: using child_process fallback, rootUri=${fallbackRoot.fsPath}`,
       );
-      return new ChildProcessGitService(workspaceRoot);
-      return undefined;
+      const gitBin = await findGit();
+      emit(`getGitService: resolved git binary=${gitBin}`);
+      return new ChildProcessGitService(fallbackRoot, emit, gitBin);
     }
     emit("getGitService: vscode.git found after retry");
     if (!retryExt.isActive) {
@@ -280,7 +284,7 @@ export async function getGitService(
     }
     const retryApi = retryExt.exports.getAPI(1);
     if (retryApi.repositories.length > 0) {
-      const r = retryApi.repositories[0];
+      const r = _pickBestRepo(retryApi.repositories, rootUri);
       emit(`getGitService: repo found after retry: ${r.rootUri.fsPath}`);
       return new VsCodeGitService(r);
     }
@@ -325,7 +329,7 @@ export async function getGitService(
   );
 
   if (api.repositories.length > 0) {
-    const repo = api.repositories[0];
+    const repo = _pickBestRepo(api.repositories, rootUri);
     emit(`getGitService: using repo rootUri=${repo.rootUri.fsPath}`);
     return new VsCodeGitService(repo);
   }
@@ -367,16 +371,78 @@ export async function getGitService(
   return new VsCodeGitService(repo);
 }
 
+/**
+ * Picks the best matching GitRepository for the given rootUri.
+ * Prefers longest-path match; falls back to first repo.
+ */
+function _pickBestRepo(
+  repos: GitRepository[],
+  rootUri?: vscode.Uri,
+): GitRepository {
+  if (!rootUri || repos.length === 1) {
+    return repos[0];
+  }
+  const target = rootUri.fsPath;
+  // Find the repo whose rootUri is a prefix of target (or exact match), longest wins
+  let best: GitRepository | undefined;
+  let bestLen = -1;
+  for (const r of repos) {
+    const rPath = r.rootUri.fsPath;
+    if (target.startsWith(rPath) && rPath.length > bestLen) {
+      best = r;
+      bestLen = rPath.length;
+    }
+  }
+  return best ?? repos[0];
+}
+
 // ─── child_process fallback (works when vscode.git is unavailable e.g. Kiro) ─
+
+// Common git locations on macOS — extension host may not inherit shell PATH
+const GIT_PATHS = [
+  "/usr/bin/git",
+  "/usr/local/bin/git",
+  "/opt/homebrew/bin/git",
+  "git", // fallback to PATH
+];
+
+async function findGit(): Promise<string> {
+  const fs = require("fs");
+  for (const p of GIT_PATHS) {
+    if (p === "git") {
+      return p;
+    } // try PATH as last resort
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return p;
+    } catch {
+      /* not found */
+    }
+  }
+  return "git";
+}
 
 async function exec(
   cmd: string,
   cwd: string,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
+    // Augment PATH with common locations so git is found even in sandboxed extension host
+    const env = {
+      ...process.env,
+      PATH: [
+        process.env.PATH,
+        "/usr/bin",
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+      ]
+        .filter(Boolean)
+        .join(":"),
+    };
     require("child_process").exec(
       cmd,
-      { cwd, maxBuffer: 50 * 1024 * 1024 },
+      { cwd, maxBuffer: 50 * 1024 * 1024, env },
       (err: Error | null, stdout: string, stderr: string) => {
         resolve({
           stdout: stdout ?? "",
@@ -389,17 +455,26 @@ async function exec(
 }
 
 export class ChildProcessGitService implements GitService {
-  constructor(readonly rootUri: vscode.Uri) {}
+  constructor(
+    readonly rootUri: vscode.Uri,
+    private readonly _emit: (msg: string) => void = () => {},
+    private readonly _git: string = "git",
+  ) {}
 
   private get cwd(): string {
     return this.rootUri.fsPath;
   }
 
+  private run(
+    args: string,
+  ): Promise<{ stdout: string; stderr: string; code: number }> {
+    const cmd = `${this._git} ${args}`;
+    this._emit(`git> ${cmd}`);
+    return exec(cmd, this.cwd);
+  }
+
   async getBranches(): Promise<string[]> {
-    const { stdout } = await exec(
-      "git branch --format=%(refname:short)",
-      this.cwd,
-    );
+    const { stdout } = await this.run("branch --format=%(refname:short)");
     return stdout
       .split("\n")
       .map((s) => s.trim())
@@ -407,26 +482,53 @@ export class ChildProcessGitService implements GitService {
   }
 
   async getCurrentBranch(): Promise<string> {
-    const { stdout } = await exec("git branch --show-current", this.cwd);
+    const { stdout } = await this.run("branch --show-current");
     return stdout.trim() || "HEAD";
   }
 
   async getBaseBranch(): Promise<string> {
+    // 1. Try symbolic-ref for origin HEAD (most reliable)
+    const { stdout: symRef, code: symCode } = await this.run(
+      "symbolic-ref refs/remotes/origin/HEAD",
+    );
+    if (symCode === 0 && symRef.trim()) {
+      // returns e.g. "refs/remotes/origin/main" → strip prefix
+      const ref = symRef.trim().replace("refs/remotes/", "");
+      this._emit(`getBaseBranch: origin HEAD ref=${ref}`);
+      return ref; // e.g. "origin/main"
+    }
+
+    // 2. List remote tracking branches
+    const { stdout: remoteOut } = await this.run(
+      "branch -r --format=%(refname:short)",
+    );
+    const remotes = remoteOut
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    this._emit(`getBaseBranch: remote branches=${remotes.join(",")}`);
+    for (const name of [
+      "origin/main",
+      "origin/master",
+      "upstream/main",
+      "upstream/master",
+    ]) {
+      if (remotes.includes(name)) {
+        return name;
+      }
+    }
+    // 3. Fall back to local branches
     const branches = await this.getBranches();
-    if (branches.includes("main")) {
-      return "main";
-    }
-    if (branches.includes("master")) {
-      return "master";
-    }
+    this._emit(`getBaseBranch: local branches=${branches.join(",")}`);
+    if (branches.includes("main")) return "main";
+    if (branches.includes("master")) return "master";
     return branches[0] ?? "main";
   }
 
   async getCommits(base: string): Promise<CommitInfo[]> {
     const current = await this.getCurrentBranch();
-    const { stdout } = await exec(
-      `git log ${base}..${current} --pretty=format:%H%x00%s --max-count=100`,
-      this.cwd,
+    const { stdout } = await this.run(
+      `log ${base}..${current} --pretty=format:%H%x00%s --max-count=100`,
     );
     return stdout
       .split("\n")
@@ -443,17 +545,17 @@ export class ChildProcessGitService implements GitService {
   }
 
   async getRawDiff(scope: ReviewScope): Promise<string> {
-    const { stdout } = await exec(
-      `git diff ${await this._diffArgs(scope)} --unified=3`,
-      this.cwd,
+    const { stdout } = await this.run(
+      `diff ${await this._diffArgs(scope)} --unified=3`,
     );
     return stdout;
   }
 
   async getChangedFiles(scope: ReviewScope): Promise<string[]> {
-    const { stdout } = await exec(
-      `git diff ${await this._diffArgs(scope)} --name-only`,
-      this.cwd,
+    const args = await this._diffArgs(scope);
+    const { stdout, stderr, code } = await this.run(`diff ${args} --name-only`);
+    this._emit(
+      `getChangedFiles: code=${code} files=[${stdout.trim().slice(0, 300)}] err=${stderr.trim().slice(0, 200)}`,
     );
     return stdout
       .split("\n")
@@ -462,18 +564,12 @@ export class ChildProcessGitService implements GitService {
   }
 
   async getFileAtRef(ref: string, filePath: string): Promise<string> {
-    const { stdout, code } = await exec(
-      `git show ${ref}:${filePath}`,
-      this.cwd,
-    );
+    const { stdout, code } = await this.run(`show ${ref}:${filePath}`);
     return code === 0 ? stdout : "";
   }
 
   async getMergeBase(ref1: string, ref2: string): Promise<string> {
-    const { stdout, code } = await exec(
-      `git merge-base ${ref1} ${ref2}`,
-      this.cwd,
-    );
+    const { stdout, code } = await this.run(`merge-base ${ref1} ${ref2}`);
     return code === 0 ? stdout.trim() : ref1;
   }
 
