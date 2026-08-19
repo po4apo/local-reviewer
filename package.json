@@ -4,6 +4,7 @@
   "description": "Local code review with inline comments — export to AI agents",
   "version": "0.3.0",
   "publisher": "local-reviewer",
+  "repository": "https://github.com/seanyu4296/local-reviewer",
   "license": "MIT",
   "engines": {
     "vscode": "^1.90.0"

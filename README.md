@@ -6,6 +6,12 @@ VS Code extension for local code review with inline comments. Review git diffs, 
 
 see quick demo video below
 
+<p align="center">
+  <a href="https://youtu.be/J9z4CjWIQ0A">
+    <img src="https://img.youtube.com/vi/J9z4CjWIQ0A/hqdefault.jpg" alt="Local Reviewer quick demo video" width="720">
+  </a>
+</p>
+
 ---
 
 ## Install Locally
