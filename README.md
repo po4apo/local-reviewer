@@ -2,9 +2,13 @@
 
 VS Code extension for local code review with inline comments. Review git diffs, leave comments, hand them off to an AI agent — all without pushing to GitHub.
 
+> Note: this extension is my experiment on fully "vibe coding" an app. It is working and I have been using it. It is mostly based from https://github.com/microsoft/vscode-pull-request-github
+
+see quick demo video below
+
 ---
 
-## Install
+## Install Locally
 
 ```bash
 npm run package
