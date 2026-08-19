@@ -12,6 +12,14 @@ see quick demo video below
   </a>
 </p>
 
+## VS Code Marketplace
+
+Available on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=seanyu4296.local-reviewer).
+
+```bash
+code --install-extension seanyu4296.local-reviewer
+```
+
 ---
 
 ## Install Locally
