@@ -1,51 +1,76 @@
-import type { ReviewScope } from "./models";
+import type { ReviewScope, ReviewSession } from "./models";
 
-function formatScope(scope: ReviewScope): string {
+function formatScopeLabel(scope: ReviewScope, baseBranch?: string): string {
+  const base = baseBranch ?? "main";
   switch (scope.kind) {
     case "all_changes":
-      return "all changes (merge base to working tree)";
+      return `all changes vs \`${base}\``;
     case "staged":
       return "staged changes";
     case "uncommitted":
-      return "uncommitted changes";
+      return "uncommitted changes vs HEAD";
     case "commit":
       return `commit ${scope.label}`;
     case "base_branch":
-      return `changes vs ${scope.branch}`;
+      return `changes vs \`${scope.branch}\``;
   }
 }
 
-function formatScopeDetail(scope: ReviewScope): string {
+function formatGitDiffCommand(scope: ReviewScope, baseBranch?: string): string {
+  const base = baseBranch ?? "main";
   switch (scope.kind) {
     case "all_changes":
-      return "Scope: all changes from merge base to current working tree (`git diff $(git merge-base HEAD origin/main)..HEAD` or similar)";
+      return `$(git merge-base HEAD ${base})..HEAD`;
     case "staged":
-      return "Scope: staged changes only (`git diff --cached`)";
+      return "--cached";
     case "uncommitted":
-      return "Scope: all uncommitted changes vs HEAD (`git diff HEAD`)";
+      return "HEAD";
     case "commit":
-      return `Scope: single commit — SHA \`${scope.sha}\` (${scope.label}) — comparing \`${scope.sha}^\` to \`${scope.sha}\``;
+      return `${scope.sha}^ ${scope.sha}`;
     case "base_branch":
-      return `Scope: changes vs base branch \`${scope.branch}\` — comparing merge base of \`${scope.branch}\` and HEAD`;
+      return `$(git merge-base HEAD ${scope.branch})..HEAD`;
   }
+}
+
+/** Comments that have at least one reply from the human reviewer ("You"). */
+function pendingThreads(
+  session: ReviewSession,
+): { filePath: string; lineNumber: number; id: string; lastReply: string }[] {
+  return session.comments
+    .filter((c) => !c.resolved)
+    .filter((c) => (c.replies ?? []).some((r) => r.author === "You"))
+    .map((c) => {
+      const replies = c.replies ?? [];
+      const last = replies[replies.length - 1];
+      return {
+        filePath: c.filePath,
+        lineNumber: c.lineNumber + 1,
+        id: c.id,
+        lastReply: last.text,
+      };
+    });
 }
 
 /**
- * Generates the Review Prompt — mechanics + diff.
- * Teaches the agent how to review and leave comments via local-reviewer.
+ * Generates the Review Prompt — for an AI agent doing a review pass.
+ * Tells the agent what repo/scope to look at and how to leave comments.
  */
 export function generateReviewPrompt(
   rawDiff: string,
   scope: ReviewScope,
   workspaceRoot?: string,
+  baseBranch?: string,
+  repoName?: string,
+  session?: ReviewSession | null,
 ): string {
-  // Parse changed file list from diff (avoid embedding full diff — saves tokens)
+  // Parse changed file list from diff
   const changedFiles = rawDiff
     .split("\n")
     .filter((l) => l.startsWith("+++ b/"))
     .map((l) => l.slice(6).trim())
     .filter((f) => f && f !== "/dev/null");
   const uniqueFiles = [...new Set(changedFiles)];
+
   const commentsDir = workspaceRoot
     ? `${workspaceRoot}/tmp/agent-comments`
     : `tmp/agent-comments`;
@@ -56,96 +81,129 @@ export function generateReviewPrompt(
     ? `${workspaceRoot}/tmp/local-review.json`
     : `tmp/local-review.json`;
 
-  const mechanics = `## How to leave comments
+  const scopeLabel = formatScopeLabel(scope, baseBranch);
+  const diffCmd = formatGitDiffCommand(scope, baseBranch);
 
-Create the directory if it doesn't exist, then write one file per comment to \`${commentsDir}/\`:
-- Filename: any unique name ending in \`.json\` (e.g. \`comment-1.json\`, \`api-error.json\`)
-- **lineNumber is 0-indexed** (line 1 in the editor = lineNumber 0)
-- Format:
-\`\`\`json
-{ "filePath": "<workspace-relative-path>", "lineNumber": <0-indexed-line-number>, "text": "your comment or question" }
-\`\`\`
-
-Example:
-\`\`\`json
-{ "filePath": "src/api.ts", "lineNumber": 41, "text": "This function doesn't handle network errors." }
-\`\`\`
-
-**What happens:** The editor watches \`${commentsDir}/\`. When your file appears, it reads it, adds the comment to the review, and **deletes the file automatically**. This is expected — it means the comment was received. Do not re-create the file if it disappears.
-
-## How to reply to existing comments
-
-Write one file per reply to \`${repliesDir}/\`:
-- Filename: \`<timestamp>-<commentId>.json\` (e.g. \`1720000000000-<commentId>.json\`)
-- Format:
-\`\`\`json
-{ "commentId": "<id from local-review.json>", "text": "your reply" }
-\`\`\`
-
-**What happens:** Same — the editor watches \`${repliesDir}/\`. Your reply file will be read, merged into \`${reviewFile}\`, and deleted. This is expected — it means the reply was received. Do not re-create deleted files.
-
-## Important
-
-- **Do not make any code changes.** This is a review pass only.
-- If something looks wrong, leave a comment asking about it — don't fix it.
-- If you're unsure about intent, ask in the comment rather than assuming.
-- Focus on replying to any existing threads first, then add new comments.
-
-## Review state
-
-The current review state is at: \`${reviewFile}\`
-This is the single source of truth. All comments and replies end up here.
-Re-read it before leaving comments to avoid duplicating existing threads.`;
+  // Check for threads the human has replied to — agent should prioritize these
+  const pending = session ? pendingThreads(session) : [];
 
   const lines: string[] = [
-    "You are an AI code reviewer. Review the changes below and leave inline comments.",
+    "# Code Review",
     "",
-    "Your job is to **read and comment only** — do not make any code changes.",
+    ...(repoName ? [`**Repo:** \`${repoName}\``, ""] : []),
+    `**Scope:** ${scopeLabel}`,
+    "",
+  ];
+
+  // Priority section — only shown when there are open threads with human replies
+  if (pending.length > 0) {
+    lines.push(
+      `> **${pending.length} thread${pending.length === 1 ? "" : "s"} need your response** — the reviewer has replied to existing comments. Address these first before adding new ones.`,
+      "",
+      "**Threads to respond to:**",
+      ...pending.map(
+        (t) =>
+          `- \`${t.filePath}\` line ${t.lineNumber} (id: \`${t.id}\`) — reviewer said: _"${t.lastReply}"_`,
+      ),
+      "",
+      `Full thread context is in \`${reviewFile}\`.`,
+      "",
+      "---",
+      "",
+    );
+  }
+
+  lines.push(
+    "Review the changes in this repo and leave inline comments.",
+    "Read and comment only — do not make any code changes.",
     "If something looks wrong or unclear, ask in a comment rather than fixing it.",
-    "If there are existing comment threads in the review state, reply to those first before adding new ones.",
-    "",
-    `**${formatScopeDetail(scope)}**`,
-    "",
-    mechanics,
+    ...(pending.length > 0
+      ? []
+      : ["Reply to any open threads first, then add new comments.", ""]),
     "",
     "---",
     "",
-    `## Changes to review (${formatScope(scope)})`,
+    "## What to review",
     "",
-    "**Changed files:**",
+    `**Changed files** (${uniqueFiles.length}):`,
     ...uniqueFiles.map((f) => `- \`${f}\``),
     "",
-    `Read each file before commenting. If you need the full diff, run: \`git diff ${scope.kind === "staged" ? "--cached" : scope.kind === "uncommitted" ? "HEAD" : scope.kind === "commit" ? `${scope.sha}^ ${scope.sha}` : "HEAD"}\``,
+    `Full diff: \`git diff ${diffCmd}\``,
     "",
-    `The full review state (scope, comments, replies) is at: \`${workspaceRoot ? `${workspaceRoot}/tmp/local-review.json` : "tmp/local-review.json"}\``,
-    "Re-read this file before leaving comments so you don't duplicate existing threads.",
-  ];
+    `Prior review state (existing comments, replies): \`${reviewFile}\``,
+    "Re-read this before leaving comments to avoid duplicating existing threads.",
+    "",
+    "---",
+    "",
+    "## How to leave a comment",
+    "",
+    `Write one file per comment to \`${commentsDir}/\`:`,
+    "- Filename: any unique name ending in `.json` (e.g. `comment-1.json`)",
+    "- **lineNumber is 0-indexed** (line 1 in editor = lineNumber 0)",
+    "- Format:",
+    "```json",
+    '{ "filePath": "<repo-relative-path>", "lineNumber": <0-indexed>, "text": "your comment" }',
+    "```",
+    "",
+    "The editor watches that directory. When your file appears it is read, added to the review, and **deleted automatically**.",
+    "Do not re-create it — deletion means it was received.",
+    "",
+    "## How to reply to an existing comment",
+    "",
+    `Write one file per reply to \`${repliesDir}/\`:`,
+    "- Filename: `<timestamp>-<commentId>.json`",
+    "- Format:",
+    "```json",
+    '{ "commentId": "<id from local-review.json>", "text": "your reply" }',
+    "```",
+    "",
+    "Same watch behaviour — file is deleted after being read. Do not re-create deleted files.",
+  );
+
   return lines.join("\n");
 }
 
 /**
  * Generates the Follow-up Prompt — short, for subsequent rounds.
  */
-export function generateFollowUpPrompt(): string {
-  return `Continue the code review conversation.
+export function generateFollowUpPrompt(
+  workspaceRoot?: string,
+  repoName?: string,
+): string {
+  const reviewFile = workspaceRoot
+    ? `${workspaceRoot}/tmp/local-review.json`
+    : `tmp/local-review.json`;
+  const repliesDir = workspaceRoot
+    ? `${workspaceRoot}/tmp/agent-replies`
+    : `tmp/agent-replies`;
+  const commentsDir = workspaceRoot
+    ? `${workspaceRoot}/tmp/agent-comments`
+    : `tmp/agent-comments`;
 
-Re-read \`tmp/local-review.json\` for the latest state.
-
-- **Prioritise replying to any threads that have new messages from me.**
-- Do not make any code changes — only comment and reply.
-- If you have new observations after reading the latest diff, add comments to \`tmp/agent-comments/\`.
-- Write replies to \`tmp/agent-replies/<commentId>.json\`.
-- Write new comments to \`tmp/agent-comments/<any-name>.json\`.`;
+  return [
+    "# Code Review — Follow-up",
+    "",
+    ...(repoName ? [`**Repo:** \`${repoName}\``, ""] : []),
+    `Re-read \`${reviewFile}\` for the latest state.`,
+    "",
+    "- Reply to any threads that have new messages from me first.",
+    "- Do not make any code changes — only comment and reply.",
+    `- New comments → \`${commentsDir}/<any-name>.json\``,
+    `- Replies → \`${repliesDir}/<timestamp>-<commentId>.json\``,
+  ].join("\n");
 }
 
 /**
- * Generates the Full Context Prompt — guidelines + mechanics + diff.
+ * Generates the Full Context Prompt — optional guidelines + review prompt.
  */
 export function generateFullContextPrompt(
   rawDiff: string,
   scope: ReviewScope,
   guidelines: string | null,
   workspaceRoot?: string,
+  baseBranch?: string,
+  repoName?: string,
+  session?: ReviewSession | null,
 ): string {
   const parts: string[] = [];
 
@@ -153,6 +211,15 @@ export function generateFullContextPrompt(
     parts.push("## Review Guidelines", "", guidelines.trim(), "", "---", "");
   }
 
-  parts.push(generateReviewPrompt(rawDiff, scope, workspaceRoot));
+  parts.push(
+    generateReviewPrompt(
+      rawDiff,
+      scope,
+      workspaceRoot,
+      baseBranch,
+      repoName,
+      session,
+    ),
+  );
   return parts.join("\n");
 }

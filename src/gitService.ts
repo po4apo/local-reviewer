@@ -163,8 +163,14 @@ export class VsCodeGitService implements GitService {
       return this._parseFilesFromDiff(raw);
     }
     const changes = await this._getChanges(scope);
+    const rootFsPath = this.repo.rootUri.fsPath;
     return changes.map((c: unknown) => {
       const change = c as { uri: vscode.Uri; originalUri: vscode.Uri };
+      const fsPath = change.uri.fsPath;
+      // Use repo-relative path to avoid multi-root asRelativePath issues
+      if (fsPath.startsWith(rootFsPath + require("path").sep)) {
+        return fsPath.slice(rootFsPath.length + 1);
+      }
       return vscode.workspace.asRelativePath(change.uri, false);
     });
   }

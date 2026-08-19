@@ -47,6 +47,7 @@ interface RepoReviewState extends RepoReviewStateForTree {
 
 const _repos = new Map<string, RepoReviewState>(); // key = rootUri.toString()
 let _contentProviderRegistered = false;
+let _commentController: vscode.CommentController | null = null;
 let _fileTreeProvider: ReviewFileTreeProvider | null = null;
 let _statusBar: vscode.StatusBarItem | null = null;
 let _log: vscode.OutputChannel | null = null;
@@ -67,12 +68,31 @@ async function getActiveStateAsync(): Promise<RepoReviewState | undefined> {
     );
     return match;
   }
+  // Also try the git-scheme URI (left side of diff editor)
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  if (activeUri && activeUri.scheme !== "file") {
+    const uriMatch = getStateForUri(activeUri);
+    if (uriMatch) {
+      log(
+        `getActiveState: matched git-scheme uri → ${path.basename(uriMatch.rootUri.fsPath)}`,
+      );
+      return uriMatch;
+    }
+  }
   if (_repos.size === 1) {
     const s = [..._repos.values()][0];
     log(
       `getActiveState: single repo shortcut → ${path.basename(s.rootUri.fsPath)}`,
     );
     return s;
+  }
+  // Last resort: if exactly one repo has an active review, use it
+  const activeReviews = [..._repos.values()].filter((s) => s.session !== null);
+  if (activeReviews.length === 1) {
+    log(
+      `getActiveState: single active review → ${path.basename(activeReviews[0].rootUri.fsPath)}`,
+    );
+    return activeReviews[0];
   }
   log(`getActiveState: ${_repos.size} repos, showing quick-pick`);
   return pickRepoState();
@@ -83,12 +103,24 @@ async function getActiveStateAsync(): Promise<RepoReviewState | undefined> {
 
 function _matchActiveEditorRepo(): RepoReviewState | undefined {
   const activeUri = vscode.window.activeTextEditor?.document.uri;
-  if (activeUri?.scheme !== "file") return undefined;
-  const sorted = [..._repos.values()].sort(
-    (a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length,
-  );
-  for (const s of sorted) {
-    if (activeUri.fsPath.startsWith(s.rootUri.fsPath + path.sep)) return s;
+  if (!activeUri) return undefined;
+  // file:// — match by path prefix
+  if (activeUri.scheme === "file") {
+    const sorted = [..._repos.values()].sort(
+      (a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length,
+    );
+    for (const s of sorted) {
+      if (activeUri.fsPath.startsWith(s.rootUri.fsPath + path.sep)) return s;
+    }
+  }
+  // local-reviewer-git:// — match by encoded rootUri
+  if (activeUri.scheme === "local-reviewer-git") {
+    const root = getRootFsPathFromGitUri(activeUri);
+    if (root) {
+      for (const s of _repos.values()) {
+        if (s.rootUri.fsPath === root) return s;
+      }
+    }
   }
   return undefined;
 }
@@ -560,7 +592,7 @@ async function initRepoState(
       context.subscriptions.push(cp);
       state.gitSvc = gitSvc;
       state.contentProvider = cp;
-      state.diffPanel = new DiffPanel(gitSvc, cp);
+      state.diffPanel = new DiffPanel(gitSvc, cp, _commentController!);
       context.subscriptions.push(state.diffPanel);
 
       const existing = loadSession(jsonPath);
@@ -618,6 +650,41 @@ export async function activate(
     10,
   );
   context.subscriptions.push(_statusBar);
+
+  // Single shared CommentController — prevents multiple "Local Reviewer" entries
+  // in the comment picker when multiple repos are open simultaneously.
+  _commentController = vscode.comments.createCommentController(
+    "local-reviewer",
+    "Local Reviewer",
+  );
+  _commentController.commentingRangeProvider = {
+    provideCommentingRanges: (
+      document: vscode.TextDocument,
+    ): vscode.Range[] => {
+      // Always allow on our git scheme (left/old side of any diff)
+      if (document.uri.scheme === "local-reviewer-git") {
+        return [new vscode.Range(0, 0, Math.max(document.lineCount - 1, 0), 0)];
+      }
+      // On file:// scheme, only allow on files that belong to an active review
+      if (document.uri.scheme === "file") {
+        for (const state of _repos.values()) {
+          if (!state.diffPanel) continue;
+          const rootFsPath =
+            state.gitSvc?.rootUri.fsPath ?? state.rootUri.fsPath;
+          const isInReview = state.diffPanel.openedFiles.some(
+            (f) => document.uri.fsPath === path.join(rootFsPath, f),
+          );
+          if (isInReview) {
+            return [
+              new vscode.Range(0, 0, Math.max(document.lineCount - 1, 0), 0),
+            ];
+          }
+        }
+      }
+      return [];
+    },
+  };
+  context.subscriptions.push(_commentController);
 
   _fileTreeProvider = new ReviewFileTreeProvider();
   vscode.commands.executeCommand("setContext", "local-reviewer:treeMode", true);
@@ -744,20 +811,31 @@ export async function activate(
           await state.diffPanel.openDiffEditors(scope);
           state.diffPanel.attachCommentThreads(state.session);
           _fileTreeProvider?.update(_repos);
-          let guidelines: string | null = null;
-          try {
-            guidelines = require("fs").readFileSync(
-              path.join(state.rootUri.fsPath, "tmp", "review-guidelines.md"),
-              "utf8",
-            );
-          } catch {
-            /* fine */
-          }
+          const [guidelines, baseBranch] = await Promise.all([
+            (async () => {
+              try {
+                return require("fs").readFileSync(
+                  path.join(
+                    state.rootUri.fsPath,
+                    "tmp",
+                    "review-guidelines.md",
+                  ),
+                  "utf8",
+                ) as string;
+              } catch {
+                return null;
+              }
+            })(),
+            state.diffPanel.gitSvc.getBaseBranch(),
+          ]);
           const prompt = generateFullContextPrompt(
             state.diffPanel.rawDiff,
             scope,
             guidelines,
             state.rootUri.fsPath,
+            baseBranch,
+            path.basename(state.rootUri.fsPath),
+            state.session,
           );
           await ensureAgentDirs(state.rootUri.fsPath);
           await vscode.env.clipboard.writeText(prompt);
@@ -1020,8 +1098,12 @@ export async function activate(
           let filePath = item?.filePath;
           if (!filePath) {
             const activeUri = vscode.window.activeTextEditor?.document.uri;
-            if (activeUri)
-              filePath = vscode.workspace.asRelativePath(activeUri, false);
+            if (activeUri?.scheme === "file" && state.rootUri) {
+              const root = state.rootUri.fsPath;
+              if (activeUri.fsPath.startsWith(root + path.sep)) {
+                filePath = activeUri.fsPath.slice(root.length + 1);
+              }
+            }
           }
           if (!filePath) return;
           mutateSession(state, (s) => toggleFileViewed(s, filePath!));
@@ -1039,12 +1121,13 @@ export async function activate(
         );
         return;
       }
-      const overallNotes =
-        (await vscode.window.showInputBox({
-          prompt: "Overall notes (optional)",
-          placeHolder: "High-level thoughts on this diff…",
-        })) ?? "";
-      const output = buildOutput(state.session, overallNotes);
+      const baseBranch = await state.diffPanel?.gitSvc.getBaseBranch();
+      const output = buildOutput(
+        state.session,
+        "",
+        baseBranch,
+        path.basename(state.rootUri.fsPath),
+      );
       await vscode.env.clipboard.writeText(output);
       const n = state.session.comments.length;
       vscode.window.showInformationMessage(
@@ -1060,12 +1143,13 @@ export async function activate(
         );
         return;
       }
-      const overallNotes =
-        (await vscode.window.showInputBox({
-          prompt: "Overall notes (optional)",
-          placeHolder: "High-level thoughts on this diff…",
-        })) ?? "";
-      const output = buildOutput(state.session, overallNotes);
+      const baseBranch = await state.diffPanel?.gitSvc.getBaseBranch();
+      const output = buildOutput(
+        state.session,
+        "",
+        baseBranch,
+        path.basename(state.rootUri.fsPath),
+      );
       const ts = new Date().toISOString().replace(/[:.]/g, "-");
       const filePath = path.join(
         state.rootUri.fsPath,
@@ -1127,10 +1211,14 @@ export async function activate(
             return;
           }
           await ensureAgentDirs(state.rootUri.fsPath);
+          const baseBranch = await state.diffPanel.gitSvc.getBaseBranch();
           const prompt = generateReviewPrompt(
             state.diffPanel.rawDiff,
             state.session.scope,
             state.rootUri.fsPath,
+            baseBranch,
+            path.basename(state.rootUri.fsPath),
+            state.session,
           );
           await vscode.env.clipboard.writeText(prompt);
           vscode.window.showInformationMessage(
@@ -1146,7 +1234,13 @@ export async function activate(
       "local-reviewer.copyFollowUpPrompt",
       async () => {
         try {
-          await vscode.env.clipboard.writeText(generateFollowUpPrompt());
+          const state = await getActiveStateAsync();
+          await vscode.env.clipboard.writeText(
+            generateFollowUpPrompt(
+              state?.rootUri.fsPath,
+              state ? path.basename(state.rootUri.fsPath) : undefined,
+            ),
+          );
           vscode.window.showInformationMessage(
             "Local Reviewer: Follow-up prompt copied to clipboard.",
           );
@@ -1167,21 +1261,32 @@ export async function activate(
             );
             return;
           }
-          let guidelines: string | null = null;
-          try {
-            guidelines = require("fs").readFileSync(
-              path.join(state.rootUri.fsPath, "tmp", "review-guidelines.md"),
-              "utf8",
-            );
-          } catch {
-            /* fine */
-          }
+          const [guidelines, baseBranch] = await Promise.all([
+            (async () => {
+              try {
+                return require("fs").readFileSync(
+                  path.join(
+                    state.rootUri.fsPath,
+                    "tmp",
+                    "review-guidelines.md",
+                  ),
+                  "utf8",
+                ) as string;
+              } catch {
+                return null;
+              }
+            })(),
+            state.diffPanel.gitSvc.getBaseBranch(),
+          ]);
           await ensureAgentDirs(state.rootUri.fsPath);
           const prompt = generateFullContextPrompt(
             state.diffPanel.rawDiff,
             state.session.scope,
             guidelines,
             state.rootUri.fsPath,
+            baseBranch,
+            path.basename(state.rootUri.fsPath),
+            state.session,
           );
           await vscode.env.clipboard.writeText(prompt);
           vscode.window.showInformationMessage(
@@ -1224,12 +1329,25 @@ export async function activate(
           added++;
         }
       }
+      // Reload state for existing repos — re-read JSON, re-attach threads
+      let reloaded = 0;
+      for (const state of _repos.values()) {
+        if (!state.diffPanel || !state.session) continue;
+        const fresh = loadSession(state.jsonPath);
+        if (!fresh) continue;
+        state.session = fresh;
+        state.diffPanel.clearThreads();
+        await state.diffPanel.openDiffEditors(fresh.scope);
+        state.diffPanel.attachCommentThreads(fresh);
+        log(
+          `refreshRepos: reloaded ${fresh.comments.length} comments for ${path.basename(state.rootUri.fsPath)}`,
+        );
+        reloaded++;
+      }
       _fileTreeProvider?.update(_repos);
       updateStatusBar();
       vscode.window.showInformationMessage(
-        added > 0
-          ? `Local Reviewer: Refreshed — ${added} new repo(s) scanned.`
-          : "Local Reviewer: Refreshed — no new repos found.",
+        `Local Reviewer: Refreshed — ${reloaded} session(s) reloaded, ${added} new repo(s) scanned.`,
       );
     }),
 
@@ -1249,6 +1367,43 @@ export async function activate(
         );
       },
     ),
+  );
+
+  // Highlight active file in tree when editor changes
+  context.subscriptions.push(
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (!editor) return;
+      const uri = editor.document.uri;
+      let repoKey: string | undefined;
+      let filePath: string | undefined;
+      if (uri.scheme === "file") {
+        const sorted = [..._repos.values()].sort(
+          (a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length,
+        );
+        for (const s of sorted) {
+          if (uri.fsPath.startsWith(s.rootUri.fsPath + path.sep)) {
+            repoKey = s.rootUri.toString();
+            filePath = path.relative(s.rootUri.fsPath, uri.fsPath);
+            break;
+          }
+        }
+      } else if (uri.scheme === "local-reviewer-git") {
+        const root = getRootFsPathFromGitUri(uri);
+        if (root) {
+          for (const s of _repos.values()) {
+            if (s.rootUri.fsPath === root) {
+              repoKey = s.rootUri.toString();
+              // strip leading /encodedRef/ to get the file path
+              filePath = uri.path.split("/").slice(2).join("/");
+              break;
+            }
+          }
+        }
+      }
+      if (repoKey && filePath) {
+        _fileTreeProvider?.revealFile(repoKey, filePath);
+      }
+    }),
   );
 
   updateStatusBar();

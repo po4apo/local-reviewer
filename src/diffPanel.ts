@@ -19,6 +19,12 @@ export function buildGitUri(
   });
 }
 
+function isEmptyGitUri(uri: vscode.Uri): boolean {
+  if (uri.scheme !== SCHEME) return false;
+  const parsed = parseGitUri(uri);
+  return parsed?.ref === "__empty__";
+}
+
 function parseGitUri(
   uri: vscode.Uri,
 ): { ref: string; filePath: string; rootFsPath?: string } | null {
@@ -48,13 +54,20 @@ function parseGitUri(
  */
 export function resolveFilePathFromUri(
   uri: vscode.Uri,
-  _rootUri: vscode.Uri,
+  rootUri: vscode.Uri,
 ): string {
   if (uri.scheme === SCHEME) {
     const parsed = parseGitUri(uri);
     return parsed?.filePath ?? "";
   }
-  return vscode.workspace.asRelativePath(uri, false);
+  // Use absolute path relative to repo root — avoids multi-root asRelativePath issues
+  if (
+    uri.scheme === "file" &&
+    uri.fsPath.startsWith(rootUri.fsPath + path.sep)
+  ) {
+    return uri.fsPath.slice(rootUri.fsPath.length + 1);
+  }
+  return "";
 }
 
 /** Extract the rootFsPath encoded in a local-reviewer-git:// URI, if present. */
@@ -73,6 +86,10 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider {
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     const parsed = parseGitUri(uri);
     if (!parsed) {
+      return "";
+    }
+    // Sentinel ref for deleted/added files where one side has no content
+    if (parsed.ref === "__empty__") {
       return "";
     }
     return this.gitSvc.getFileAtRef(parsed.ref, parsed.filePath);
@@ -187,47 +204,10 @@ export class DiffPanel implements vscode.Disposable {
   constructor(
     readonly gitSvc: GitService, // public so extension.ts can access it
     _contentProvider: GitContentProvider,
+    commentController: vscode.CommentController, // shared controller from extension
   ) {
-    // Use a unique controller ID per repo root to avoid VS Code deduplication
-    const repoId = gitSvc.rootUri.fsPath
-      .replace(/[^a-zA-Z0-9]/g, "_")
-      .slice(-40);
-    this._commentController = vscode.comments.createCommentController(
-      `local-reviewer-${repoId}`,
-      "Local Reviewer",
-    );
-
-    // Only offer commenting on files that are part of the active review
-    // — our custom git scheme (old side) or workspace files in openedFiles (new side)
-    // This prevents the "which extension?" picker when GitHub PR is also active.
-    this._commentController.commentingRangeProvider = {
-      provideCommentingRanges: (
-        document: vscode.TextDocument,
-        _token: vscode.CancellationToken,
-      ): vscode.Range[] => {
-        // Always allow on our git scheme (old/left side of diff)
-        if (document.uri.scheme === SCHEME) {
-          const lineCount = document.lineCount;
-          return [new vscode.Range(0, 0, Math.max(lineCount - 1, 0), 0)];
-        }
-        // On file:// scheme, only allow on files in the active review
-        if (document.uri.scheme === "file") {
-          const absPath = document.uri.fsPath;
-          const rootFsPath = this.gitSvc.rootUri.fsPath;
-          // Match by absolute path to avoid collisions across repos with same relative paths
-          const isInReview = this._openedFiles.some(
-            (f) => absPath === path.join(rootFsPath, f),
-          );
-          if (isInReview) {
-            const lineCount = document.lineCount;
-            return [new vscode.Range(0, 0, Math.max(lineCount - 1, 0), 0)];
-          }
-        }
-        return [];
-      },
-    };
-
-    this._disposables.push(this._commentController);
+    // Use the shared controller — no per-repo controller created here
+    this._commentController = commentController;
   }
 
   get openedFiles(): ReadonlyArray<string> {
@@ -261,10 +241,22 @@ export class DiffPanel implements vscode.Disposable {
     // Cache raw diff for snippet extraction
     this._rawDiff = await this.gitSvc.getRawDiff(scope);
 
+    // Parse statuses so we can handle deleted/added files
+    const statuses = this.parseFileStatuses();
+
     // Build all diff URIs (used by the sidebar) but only open the first file
     for (const filePath of changedFiles) {
-      const oldUri = buildGitUri(oldRef, filePath, this.gitSvc.rootUri);
-      const newUri = vscode.Uri.joinPath(this.gitSvc.rootUri, filePath);
+      const status = statuses[filePath];
+      const oldUri =
+        status === "A"
+          ? buildGitUri("__empty__", filePath, this.gitSvc.rootUri) // added: no old content
+          : buildGitUri(oldRef, filePath, this.gitSvc.rootUri);
+      // Deleted files: right side doesn't exist on disk — use empty git URI so VS Code
+      // shows the diff cleanly instead of "file not found"
+      const newUri =
+        status === "D"
+          ? buildGitUri("__empty__", filePath, this.gitSvc.rootUri)
+          : vscode.Uri.joinPath(this.gitSvc.rootUri, filePath);
       this._diffUris.set(filePath, [oldUri, newUri]);
     }
 
@@ -318,8 +310,11 @@ export class DiffPanel implements vscode.Disposable {
 
   private _createThread(comment: ReviewComment): void {
     const diffEntry = this._diffUris.get(comment.filePath);
+    // For deleted files the new URI is the __empty__ sentinel — anchor to the old side instead
     const uri = diffEntry
-      ? diffEntry[1]
+      ? isEmptyGitUri(diffEntry[1])
+        ? diffEntry[0]
+        : diffEntry[1]
       : vscode.Uri.joinPath(this.gitSvc.rootUri, comment.filePath);
     const position = new vscode.Position(comment.lineNumber, 0);
     const range = new vscode.Range(position, position);
@@ -404,6 +399,35 @@ export class DiffPanel implements vscode.Disposable {
     await this._goToFile(-1, viewedFiles);
   }
 
+  /**
+   * Given a position in _openedFiles (fullIndex), finds the nearest candidate
+   * index by walking in the given direction. Returns -1 if none found.
+   * The returned index is into the `candidates` array, adjusted so that
+   * nextIndex computation will land on the right file.
+   */
+  private _findNearestCandidateIndex(
+    candidates: string[],
+    fullIndex: number,
+    direction: 1 | -1,
+  ): number {
+    // We want nextIndex = currentIndex + direction to point to the candidate
+    // just after/before fullIndex in _openedFiles order.
+    // Find the first candidate that comes after (direction=1) or before (direction=-1)
+    // fullIndex in the full list.
+    const fullList = this._openedFiles;
+    let probe = fullIndex + direction;
+    while (probe >= 0 && probe < fullList.length) {
+      const ci = candidates.indexOf(fullList[probe]);
+      if (ci !== -1) {
+        // Return ci - direction so that (ci - direction + direction) = ci
+        return ci - direction;
+      }
+      probe += direction;
+    }
+    // Wrap: return candidates.length - direction so modular arithmetic wraps correctly
+    return direction === 1 ? candidates.length - 1 : 0;
+  }
+
   private async _goToFile(
     direction: 1 | -1,
     viewedFiles?: string[],
@@ -422,12 +446,39 @@ export class DiffPanel implements vscode.Disposable {
     const activeUri = vscode.window.activeTextEditor?.document.uri;
     let currentIndex = -1;
     if (activeUri) {
-      const relativePath = vscode.workspace.asRelativePath(activeUri, false);
-      currentIndex = candidates.indexOf(relativePath);
+      if (activeUri.scheme === "file") {
+        const repoRoot = this.gitSvc.rootUri.fsPath;
+        if (activeUri.fsPath.startsWith(repoRoot + path.sep)) {
+          const repoRelative = activeUri.fsPath.slice(repoRoot.length + 1);
+          currentIndex = candidates.indexOf(repoRelative);
+          // Not in candidates (e.g. viewed/deleted) — find position via full list
+          if (currentIndex === -1) {
+            const fullIndex = this._openedFiles.indexOf(repoRelative);
+            if (fullIndex !== -1) {
+              // Walk in direction from fullIndex until we hit a candidate
+              currentIndex = this._findNearestCandidateIndex(
+                candidates,
+                fullIndex,
+                direction,
+              );
+            }
+          }
+        }
+      }
       if (currentIndex === -1) {
         const parsed = parseGitUri(activeUri);
         if (parsed) {
           currentIndex = candidates.indexOf(parsed.filePath);
+          if (currentIndex === -1) {
+            const fullIndex = this._openedFiles.indexOf(parsed.filePath);
+            if (fullIndex !== -1) {
+              currentIndex = this._findNearestCandidateIndex(
+                candidates,
+                fullIndex,
+                direction,
+              );
+            }
+          }
         }
       }
     }
@@ -442,18 +493,42 @@ export class DiffPanel implements vscode.Disposable {
 
     const diffEntry = this._diffUris.get(nextFile);
     if (diffEntry) {
-      await vscode.commands.executeCommand(
-        "vscode.diff",
-        diffEntry[0],
-        diffEntry[1],
-        `${path.basename(nextFile)} (Review)`,
-        { renderSideBySide: getSideBySide() },
-      );
+      try {
+        await vscode.commands.executeCommand(
+          "vscode.diff",
+          diffEntry[0],
+          diffEntry[1],
+          `${path.basename(nextFile)} (Review)`,
+          { renderSideBySide: getSideBySide() },
+        );
+      } catch {
+        // File may be deleted or not found — skip it and try the next one
+        const skipIndex =
+          (((nextIndex + direction) % candidates.length) + candidates.length) %
+          candidates.length;
+        const skipFile = candidates[skipIndex];
+        if (skipFile && skipFile !== nextFile) {
+          const skipEntry = this._diffUris.get(skipFile);
+          if (skipEntry) {
+            await vscode.commands.executeCommand(
+              "vscode.diff",
+              skipEntry[0],
+              skipEntry[1],
+              `${path.basename(skipFile)} (Review)`,
+              { renderSideBySide: getSideBySide() },
+            );
+          }
+        }
+      }
     } else {
-      await vscode.window.showTextDocument(
-        vscode.Uri.joinPath(this.gitSvc.rootUri, nextFile),
-        { preview: false },
-      );
+      try {
+        await vscode.window.showTextDocument(
+          vscode.Uri.joinPath(this.gitSvc.rootUri, nextFile),
+          { preview: false },
+        );
+      } catch {
+        // file not found — silently skip
+      }
     }
   }
 
@@ -480,6 +555,7 @@ export class DiffPanel implements vscode.Disposable {
 
   dispose(): void {
     this.clearThreads();
+    // Do NOT dispose _commentController — it's shared across all DiffPanels
     for (const d of this._disposables) {
       d.dispose();
     }

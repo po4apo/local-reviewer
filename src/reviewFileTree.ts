@@ -29,7 +29,7 @@ export class RepoRootItem extends vscode.TreeItem {
   ) {
     super(
       path.basename(rootUri.fsPath),
-      vscode.TreeItemCollapsibleState.Collapsed,
+      vscode.TreeItemCollapsibleState.Expanded,
     );
     this.tooltip = rootUri.fsPath;
     this.iconPath = new vscode.ThemeIcon("repo");
@@ -45,7 +45,7 @@ export class FolderTreeItem extends vscode.TreeItem {
     readonly repoKey: string,
   ) {
     const name = folderPath === "" ? "/" : path.basename(folderPath);
-    super(name, vscode.TreeItemCollapsibleState.Collapsed);
+    super(name, vscode.TreeItemCollapsibleState.Expanded);
     this.tooltip = folderPath;
     this.iconPath = new vscode.ThemeIcon("folder");
     this.contextValue = "local-reviewer-folder";
@@ -129,6 +129,11 @@ export class ReviewFileTreeProvider
   private _treeView: vscode.TreeView<TreeNode> | null = null;
   private _treeMode = true;
 
+  // Cache of last-built tree items for stable identity across getChildren/getParent
+  private _cachedFolderNodes = new Map<string, FolderTreeItem[]>(); // repoKey → folders
+  private _cachedRepoRootItems = new Map<string, RepoRootItem>(); // repoKey → root item
+  private _cachedFileItems = new Map<string, FileTreeItem[]>(); // repoKey → flat file items
+
   get treeMode(): boolean {
     return this._treeMode;
   }
@@ -144,33 +149,29 @@ export class ReviewFileTreeProvider
   }
 
   getParent(element: TreeNode): vscode.ProviderResult<TreeNode> {
-    if (!this._treeMode) {
-      return null;
-    }
+    if (!this._treeMode) return null;
+
     if (element instanceof FileTreeItem) {
-      const filePath = element.filePath;
-      // Check each repo's folder nodes
-      for (const [repoKey, state] of this._repoStates) {
-        if (!state.diffPanel || !state.session) continue;
-        if (!state.diffPanel.openedFiles.includes(filePath)) continue;
-        const folders = this._buildFolderNodes(state, repoKey);
+      // Find the cached folder that contains this file
+      for (const [, folders] of this._cachedFolderNodes) {
         for (const folder of folders) {
-          if (folder.children.some((c) => c.filePath === filePath)) {
+          if (folder.children.some((c) => c.filePath === element.filePath)) {
+            // Return the cached folder instance — same object VS Code has
             if (this._activeRepoCount() > 1) {
-              // Parent of folder is RepoRootItem; but VS Code only calls getParent
-              // for the immediate parent, so return the folder
+              // folder's parent is the RepoRootItem — VS Code will call getParent on folder too
             }
             return folder;
           }
         }
       }
     }
+
     if (element instanceof FolderTreeItem && this._activeRepoCount() > 1) {
-      const state = this._repoStates.get(element.repoKey);
-      if (state) {
-        return new RepoRootItem(state.rootUri, state);
-      }
+      // Return the cached RepoRootItem instance
+      const item = this._cachedRepoRootItems.get(element.repoKey);
+      if (item) return item;
     }
+
     return null;
   }
 
@@ -202,9 +203,61 @@ export class ReviewFileTreeProvider
     }
   }
 
+  /** Reveal a file in the tree by its repo key + relative path. */
+  async revealFile(repoKey: string, filePath: string): Promise<void> {
+    if (!this._treeView) return;
+    // Find the FileTreeItem for this file across the tree
+    const fileItem = this._findFileItem(repoKey, filePath);
+    if (!fileItem) return;
+    try {
+      await this._treeView.reveal(fileItem, {
+        select: true,
+        focus: false,
+        expand: true,
+      });
+    } catch {
+      // ignore — view may not be visible
+    }
+  }
+
+  private _findFileItem(
+    repoKey: string,
+    filePath: string,
+  ): FileTreeItem | undefined {
+    // Tree mode — search cached folder nodes (same instances VS Code holds)
+    const folders = this._cachedFolderNodes.get(repoKey);
+    if (folders) {
+      return this._searchForFile(folders, filePath);
+    }
+    // Flat mode — search cached file items
+    const files = this._cachedFileItems.get(repoKey);
+    if (files) {
+      return files.find((f) => f.filePath === filePath);
+    }
+    return undefined;
+  }
+
+  private _searchForFile(
+    nodes: TreeNode[],
+    filePath: string,
+  ): FileTreeItem | undefined {
+    for (const node of nodes) {
+      if (node instanceof FileTreeItem && node.filePath === filePath)
+        return node;
+      if (node instanceof FolderTreeItem) {
+        const found = this._searchForFile(node.children, filePath);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  }
+
   /** Update tree with a full map of repo states. */
   update(repoStates: Map<string, RepoReviewStateForTree>): void {
     this._repoStates = repoStates;
+    this._cachedFolderNodes.clear();
+    this._cachedRepoRootItems.clear();
+    this._cachedFileItems.clear();
     this._onDidChangeTreeData.fire();
   }
 
@@ -214,13 +267,17 @@ export class ReviewFileTreeProvider
 
   getChildren(element?: TreeNode): TreeNode[] {
     if (element instanceof RepoRootItem) {
-      // Children of a repo root node
       const state = element.state;
       if (!state.session || !state.diffPanel) return [];
       const repoKey = element.rootUri.toString();
-      return this._treeMode
-        ? this._buildFolderNodes(state, repoKey)
-        : this._buildFileItems(state, repoKey);
+      if (this._treeMode) {
+        const folders = this._buildFolderNodes(state, repoKey);
+        this._cachedFolderNodes.set(repoKey, folders);
+        return folders;
+      }
+      const files = this._buildFileItems(state, repoKey);
+      this._cachedFileItems.set(repoKey, files);
+      return files;
     }
 
     if (element instanceof FolderTreeItem) {
@@ -229,20 +286,30 @@ export class ReviewFileTreeProvider
 
     // Root level (no element)
     const active = this._activeStates();
-
     if (active.length === 0) return [];
 
     if (active.length === 1) {
-      // Single active repo — same behaviour as before (no repo wrapper)
       const [[repoKey, state]] = active;
       if (!state.session || !state.diffPanel) return [];
-      return this._treeMode
-        ? this._buildFolderNodes(state, repoKey)
-        : this._buildFileItems(state, repoKey);
+      if (this._treeMode) {
+        const folders = this._buildFolderNodes(state, repoKey);
+        this._cachedFolderNodes.set(repoKey, folders);
+        return folders;
+      }
+      const files = this._buildFileItems(state, repoKey);
+      this._cachedFileItems.set(repoKey, files);
+      return files;
     }
 
-    // Multi-repo: return RepoRootItem[] as top-level nodes
-    return active.map(([, state]) => new RepoRootItem(state.rootUri, state));
+    // Multi-repo: build and cache RepoRootItems
+    return active.map(([repoKey, state]) => {
+      let item = this._cachedRepoRootItems.get(repoKey);
+      if (!item) {
+        item = new RepoRootItem(state.rootUri, state);
+        this._cachedRepoRootItems.set(repoKey, item);
+      }
+      return item;
+    });
   }
 
   private _activeStates(): Array<[string, RepoReviewStateForTree]> {

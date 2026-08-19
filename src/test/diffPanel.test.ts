@@ -195,7 +195,23 @@ describe("DiffPanel", () => {
     sandbox = sinon.createSandbox();
     svc = makeMockGitService();
     provider = new GitContentProvider(svc);
-    panel = new DiffPanel(svc, provider);
+    panel = new DiffPanel(svc, provider, {
+      id: "test",
+      label: "Test",
+      dispose: () => {},
+      createCommentThread: () =>
+        ({
+          dispose: () => {},
+          comments: [],
+          collapsibleState: 0,
+          canReply: false,
+          uri: vscode.Uri.file("/"),
+          range: new vscode.Range(0, 0, 0, 0),
+        }) as unknown as vscode.CommentThread,
+      commentingRangeProvider: undefined,
+      options: undefined,
+      reactionHandler: undefined,
+    } as unknown as vscode.CommentController);
     executeCommandStub = sandbox
       .stub(vscode.commands, "executeCommand")
       .resolves();
