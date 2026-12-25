@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import {
   buildGitUri,
   GitContentProvider,
-  resolveOldRef,
+  pickCommit,
   DiffPanel,
   extractDiffSnippet,
 } from "../diffPanel";
@@ -13,18 +13,27 @@ import type { GitService } from "../gitService";
 
 // ─── Mock GitService ──────────────────────────────────────────────────────────
 
+function comparison(paths: string[], raw = "") {
+  return {
+    oldRef: "HEAD",
+    newRef: ":",
+    raw,
+    label: "HEAD → index",
+    files: paths.map((path) => ({ path, oldPath: path, status: "M" })),
+  };
+}
+
 function makeMockGitService(overrides: Partial<GitService> = {}): GitService {
   const rootUri = vscode.Uri.file("/repo");
   return {
     rootUri,
     getBranches: sinon.stub().resolves(["main", "dev"]),
-    getCurrentBranch: sinon.stub().resolves("dev"),
+    resolveCommit: sinon.stub(),
     getBaseBranch: sinon.stub().resolves("main"),
     getCommits: sinon.stub().resolves([]),
-    getRawDiff: sinon.stub().resolves(""),
-    getChangedFiles: sinon.stub().resolves(["src/api.ts", "src/models.ts"]),
+    compare: sinon.stub().resolves(comparison(["src/api.ts", "src/models.ts"])),
     getFileAtRef: sinon.stub().resolves("file content"),
-    getMergeBase: sinon.stub().resolves("mergebasesha"),
+
     ...overrides,
   };
 }
@@ -88,50 +97,57 @@ describe("GitContentProvider", () => {
   });
 });
 
-// ─── resolveOldRef ────────────────────────────────────────────────────────────
+describe("pickCommit", () => {
+  afterEach(() => sinon.restore());
 
-describe("resolveOldRef", () => {
-  it("staged → HEAD", async () => {
-    assert.strictEqual(
-      await resolveOldRef({ kind: "staged" }, makeMockGitService()),
-      "HEAD",
-    );
-  });
-  it("uncommitted → HEAD", async () => {
-    assert.strictEqual(
-      await resolveOldRef({ kind: "uncommitted" }, makeMockGitService()),
-      "HEAD",
-    );
-  });
-  it("commit → sha^", async () => {
-    assert.strictEqual(
-      await resolveOldRef(
-        { kind: "commit", sha: "abc123", label: "abc" },
-        makeMockGitService(),
-      ),
-      "abc123^",
-    );
-  });
-  it("all_changes → merge base with main", async () => {
+  it("allows manual SHA even if the configured base is missing", async () => {
     const svc = makeMockGitService({
-      getMergeBase: sinon.stub().resolves("mb"),
+      getBaseBranch: sinon.stub().rejects(new Error("missing")),
+      resolveCommit: sinon
+        .stub()
+        .resolves({ sha: "abcdef1234", label: "abcdef1 subject" }),
     });
-    const ref = await resolveOldRef({ kind: "all_changes" }, svc);
-    assert.strictEqual(ref, "mb");
-    assert.ok((svc.getMergeBase as sinon.SinonStub).calledWith("main", "HEAD"));
+    sinon.stub(vscode.window, "showQuickPick").resolves({ label: "Enter SHA" });
+    sinon.stub(vscode.window, "showInputBox").resolves("abcdef1");
+    assert.deepStrictEqual(await pickCommit(svc), {
+      kind: "commit",
+      sha: "abcdef1234",
+      label: "abcdef1 subject",
+    });
+    assert.ok((svc.getCommits as sinon.SinonStub).calledWithExactly());
   });
-  it("base_branch → merge base with that branch", async () => {
+
+  it("shows six branch commits alongside independent HEAD history", async () => {
+    const six = Array.from({ length: 6 }, (_, i) => ({
+      label: "entry " + i,
+      sha: String(i),
+    }));
+    const commits = sinon.stub();
+    commits.resolves([...six, { label: "older", sha: "abcd" }]);
+    commits.withArgs("origin/develop").resolves(six);
     const svc = makeMockGitService({
-      getMergeBase: sinon.stub().resolves("branchbase"),
+      getBaseBranch: sinon.stub().resolves("origin/develop"),
+      getCommits: commits,
     });
-    const ref = await resolveOldRef(
-      { kind: "base_branch", branch: "release/1.0" },
-      svc,
+    const picker = sinon
+      .stub(vscode.window, "showQuickPick")
+      .resolves(undefined);
+    await pickCommit(svc);
+    const items = picker.firstCall.args[0] as vscode.QuickPickItem[];
+    assert.deepStrictEqual(
+      items.slice(1).map((item) => item.label),
+      [
+        "origin/develop..HEAD (6)",
+        ...six.map((c) => c.label),
+        "HEAD history",
+        "older",
+      ],
     );
-    assert.strictEqual(ref, "branchbase");
-    assert.ok(
-      (svc.getMergeBase as sinon.SinonStub).calledWith("release/1.0", "HEAD"),
-    );
+  });
+
+  it("returns no scope on cancellation", async () => {
+    sinon.stub(vscode.window, "showQuickPick").resolves(undefined);
+    assert.strictEqual(await pickCommit(makeMockGitService()), undefined);
   });
 });
 
@@ -157,6 +173,13 @@ diff --git a/src/models.ts b/src/models.ts
  }`;
 
 describe("extractDiffSnippet", () => {
+  it("uses old-side line numbers for a deletion after an added file", () => {
+    const raw =
+      "--- /dev/null\n+++ b/other\n@@ -0,0 +1 @@\n+other\ndiff --git a/gone b/gone\n--- a/gone\n+++ /dev/null\n@@ -1,10 +0,0 @@\n" +
+      Array.from({ length: 10 }, (_, i) => "-line " + i).join("\n");
+    assert.ok(extractDiffSnippet(raw, "gone", 9).includes("-line 9"));
+  });
+
   it("returns lines near the target line number", () => {
     const snippet = extractDiffSnippet(SAMPLE_DIFF, "src/api.ts", 2);
     assert.ok(snippet.length > 0, "expected non-empty snippet");
@@ -231,10 +254,9 @@ describe("DiffPanel", () => {
 
   describe("openDiffEditors", () => {
     it("opens only the first diff editor on start (sidebar handles the rest)", async () => {
-      (svc.getChangedFiles as sinon.SinonStub).resolves([
-        "src/api.ts",
-        "src/models.ts",
-      ]);
+      (svc.compare as sinon.SinonStub).resolves(
+        comparison(["src/api.ts", "src/models.ts"]),
+      );
       await panel.openDiffEditors({ kind: "staged" });
       const diffCalls = executeCommandStub
         .getCalls()
@@ -243,11 +265,9 @@ describe("DiffPanel", () => {
     });
 
     it("builds diff URIs for all files even when only first is opened", async () => {
-      (svc.getChangedFiles as sinon.SinonStub).resolves([
-        "a.ts",
-        "b.ts",
-        "c.ts",
-      ]);
+      (svc.compare as sinon.SinonStub).resolves(
+        comparison(["a.ts", "b.ts", "c.ts"]),
+      );
       await panel.openDiffEditors({ kind: "staged" });
       // All files should have URIs for sidebar clicks
       assert.ok(panel.getDiffUris("a.ts") !== undefined);
@@ -256,17 +276,15 @@ describe("DiffPanel", () => {
     });
 
     it("records opened files", async () => {
-      (svc.getChangedFiles as sinon.SinonStub).resolves([
-        "a.ts",
-        "b.ts",
-        "c.ts",
-      ]);
+      (svc.compare as sinon.SinonStub).resolves(
+        comparison(["a.ts", "b.ts", "c.ts"]),
+      );
       await panel.openDiffEditors({ kind: "staged" });
       assert.deepStrictEqual([...panel.openedFiles], ["a.ts", "b.ts", "c.ts"]);
     });
 
     it("opens no editors when no files changed", async () => {
-      (svc.getChangedFiles as sinon.SinonStub).resolves([]);
+      (svc.compare as sinon.SinonStub).resolves(comparison([]));
       await panel.openDiffEditors({ kind: "staged" });
       assert.strictEqual(
         executeCommandStub.getCalls().filter((c) => c.args[0] === "vscode.diff")
@@ -275,8 +293,8 @@ describe("DiffPanel", () => {
       );
     });
 
-    it("old URI uses git scheme, new URI uses file scheme", async () => {
-      (svc.getChangedFiles as sinon.SinonStub).resolves(["src/api.ts"]);
+    it("staged diff uses the index, not the working tree", async () => {
+      (svc.compare as sinon.SinonStub).resolves(comparison(["src/api.ts"]));
       await panel.openDiffEditors({ kind: "staged" });
       const diffCall = executeCommandStub
         .getCalls()
@@ -289,13 +307,14 @@ describe("DiffPanel", () => {
         string,
       ];
       assert.strictEqual(oldUri.scheme, "local-reviewer-git");
-      assert.strictEqual(newUri.scheme, "file");
+      assert.strictEqual(newUri.scheme, "local-reviewer-git");
+      assert.ok(newUri.path.startsWith("/%3A/"));
       assert.ok(newUri.fsPath.endsWith("src/api.ts"));
     });
 
     it("caches raw diff for snippet extraction", async () => {
-      (svc.getRawDiff as sinon.SinonStub).resolves(
-        "--- a/x\n+++ b/x\n+new line",
+      (svc.compare as sinon.SinonStub).resolves(
+        comparison(["x"], "--- a/x\n+++ b/x\n+new line"),
       );
       await panel.openDiffEditors({ kind: "staged" });
       assert.ok(panel.rawDiff.includes("new line"));
@@ -419,7 +438,7 @@ describe("DiffPanel", () => {
     });
 
     it("opens the diff editor for the next file", async () => {
-      (svc.getChangedFiles as sinon.SinonStub).resolves(["a.ts", "b.ts"]);
+      (svc.compare as sinon.SinonStub).resolves(comparison(["a.ts", "b.ts"]));
       await panel.openDiffEditors({ kind: "staged" });
       executeCommandStub.reset();
 
@@ -429,17 +448,6 @@ describe("DiffPanel", () => {
         .getCalls()
         .filter((c) => c.args[0] === "vscode.diff");
       assert.strictEqual(diffCalls.length, 1);
-    });
-  });
-
-  describe("scope label in commit quickpick", () => {
-    it("shortSha prefix stripped correctly regardless of length", () => {
-      // shortSha is always 7 chars, so slice(shortSha.length + 1) = slice(8)
-      // c.label = "abc1234 fix: message"
-      const label = "abc1234 fix: the bug";
-      const shortSha = "abc1234";
-      const description = label.slice(shortSha.length + 1);
-      assert.strictEqual(description, "fix: the bug");
     });
   });
 });

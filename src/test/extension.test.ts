@@ -6,6 +6,8 @@ describe("Extension", () => {
     const commands = await vscode.commands.getCommands(true);
     const expected = [
       "local-reviewer.startReview",
+      "local-reviewer.reviewCommit",
+      "local-reviewer.changeReviewScope",
       "local-reviewer.newReview",
       "local-reviewer.submitReview",
       "local-reviewer.exportReview",

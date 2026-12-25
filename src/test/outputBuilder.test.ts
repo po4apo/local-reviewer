@@ -33,79 +33,38 @@ function makeComment(overrides: Partial<ReviewComment> = {}): ReviewComment {
 
 describe("outputBuilder", () => {
   describe("buildMd", () => {
-    it("starts with agent instruction", () => {
+    it("starts with review heading", () => {
       const result = buildMd(makeSession(), "");
-      assert.ok(result.startsWith("You are an AI agent"));
+      assert.ok(result.startsWith("# Code Review"));
     });
 
     it("mentions scope and comment count in the instruction", () => {
       const result = buildMd(makeSession(), "");
       assert.ok(result.includes("staged changes"));
-      assert.ok(result.includes("0 inline comments"));
+      assert.ok(result.includes("0 inline review comments"));
     });
 
     it("singular comment count", () => {
       const session = makeSession({ comments: [makeComment()] });
       const result = buildMd(session, "");
-      assert.ok(result.includes("1 inline comment"));
-      assert.ok(!result.includes("1 inline comments"));
+      assert.ok(result.includes("1 inline review comment"));
+      assert.ok(!result.includes("1 inline review comments"));
     });
 
-    it("includes overall feedback section when notes provided", () => {
-      const result = buildMd(makeSession(), "focus on error handling");
-      assert.ok(result.includes("## Overall feedback"));
-      assert.ok(result.includes("focus on error handling"));
-    });
-
-    it("does not include overall feedback section when notes empty", () => {
-      const result = buildMd(makeSession(), "");
-      assert.ok(!result.includes("## Overall feedback"));
-    });
-
-    it("includes file header with 1-indexed line number", () => {
+    it("directs Codex to the session for all comment details", () => {
       const session = makeSession({
-        comments: [makeComment({ lineNumber: 41 })],
+        comments: [makeComment(), makeComment({ id: "c2" })],
       });
       const result = buildMd(session, "");
-      assert.ok(result.includes("`src/api.ts` · line 42"));
-    });
-
-    it("includes diff snippet in a code block", () => {
-      const session = makeSession({ comments: [makeComment()] });
-      const result = buildMd(session, "");
-      assert.ok(result.includes("Code being referenced:"));
-      assert.ok(result.includes("```diff"));
-      assert.ok(result.includes("+  const x = foo();"));
-    });
-
-    it("skips diff block when snippet is empty", () => {
-      const session = makeSession({
-        comments: [makeComment({ diffSnippet: "" })],
-      });
-      const result = buildMd(session, "");
-      assert.ok(!result.includes("Code being referenced:"));
-      assert.ok(!result.includes("```diff"));
-    });
-
-    it("labels comment text with Comment:", () => {
-      const session = makeSession({
-        comments: [makeComment({ text: "rename this" })],
-      });
-      const result = buildMd(session, "");
-      assert.ok(result.includes("Comment:"));
-      assert.ok(result.includes("rename this"));
-    });
-
-    it("includes all comments when multiple", () => {
-      const session = makeSession({
-        comments: [
-          makeComment({ id: "c1", filePath: "src/a.ts", text: "comment A" }),
-          makeComment({ id: "c2", filePath: "src/b.ts", text: "comment B" }),
-        ],
-      });
-      const result = buildMd(session, "");
-      assert.ok(result.includes("comment A"));
-      assert.ok(result.includes("comment B"));
+      assert.ok(
+        result.includes(
+          "2 inline review comments waiting in `tmp/local-review.json`",
+        ),
+      );
+      assert.ok(result.includes("git diff --cached"));
+      assert.ok(
+        result.includes("file paths, line numbers, and any prior conversation"),
+      );
     });
 
     it("formats commit scope correctly", () => {
@@ -119,7 +78,7 @@ describe("outputBuilder", () => {
       const session = makeSession({
         scope: { kind: "base_branch", branch: "release/1.0" },
       });
-      assert.ok(buildMd(session, "").includes("changes vs release/1.0"));
+      assert.ok(buildMd(session, "").includes("changes vs `release/1.0`"));
     });
   });
 
@@ -135,37 +94,23 @@ describe("outputBuilder", () => {
       assert.ok(result.includes("<instructions>"));
     });
 
-    it("uses overall_feedback not overall_notes", () => {
-      const result = buildXml(makeSession(), "check error paths");
+    it("references the review file with the comment count", () => {
+      const result = buildXml(makeSession({ comments: [makeComment()] }), "");
       assert.ok(
-        result.includes(
-          "<overall_feedback>check error paths</overall_feedback>",
-        ),
+        result.includes("<review_file>tmp/local-review.json</review_file>"),
       );
+      assert.ok(result.includes("<comment_count>1</comment_count>"));
     });
 
-    it("uses feedback not text for comment body", () => {
-      const session = makeSession({ comments: [makeComment()] });
-      const result = buildXml(session, "");
-      assert.ok(
-        result.includes("<feedback>needs a type annotation</feedback>"),
-      );
-      assert.ok(!result.includes("<text>"));
-    });
-
-    it("includes comment location", () => {
-      const session = makeSession({ comments: [makeComment()] });
-      assert.ok(buildXml(session, "").includes('file="src/api.ts"'));
-      assert.ok(buildXml(session, "").includes('line="42"'));
-    });
-
-    it("escapes XML special characters", () => {
+    it("escapes XML special characters in the commit label", () => {
       const session = makeSession({
-        comments: [makeComment({ text: 'use <T> not any & avoid "casts"' })],
+        scope: {
+          kind: "commit",
+          sha: "123abcd",
+          label: "use <T> & avoid casts",
+        },
       });
-      const result = buildXml(session, "");
-      assert.ok(result.includes("&lt;T&gt;"));
-      assert.ok(result.includes("&amp;"));
+      assert.ok(buildXml(session, "").includes("&lt;T&gt; &amp;"));
     });
 
     it("omits diff block when snippet is empty", () => {
@@ -179,9 +124,7 @@ describe("outputBuilder", () => {
   describe("buildOutput", () => {
     it("delegates to md by default", () => {
       assert.strictEqual(OUTPUT_FORMAT, "md");
-      assert.ok(
-        buildOutput(makeSession(), "").startsWith("You are an AI agent"),
-      );
+      assert.ok(buildOutput(makeSession(), "").startsWith("# Code Review"));
     });
   });
 
@@ -213,46 +156,17 @@ describe("outputBuilder", () => {
 
     it("does not include agent instruction header", () => {
       assert.ok(
-        !buildSingleCommentOutput(makeComment()).includes(
-          "You are an AI agent",
-        ),
+        !buildSingleCommentOutput(makeComment()).includes("# Code Review"),
       );
     });
   });
 });
 
 describe("outputBuilder — replies", () => {
-  it("includes existing replies in MD output", () => {
-    const session = makeSession({
-      comments: [
-        makeComment({
-          id: "c1",
-          replies: [
-            {
-              author: "Agent",
-              text: "Done, added try/catch.",
-              createdAt: 2000,
-            },
-            { author: "You", text: "Also handle timeout.", createdAt: 3000 },
-          ],
-        }),
-      ],
-    });
-    const result = buildMd(session, "");
-    assert.ok(
-      result.includes("**Agent**") && result.includes("Done, added try/catch."),
-    );
-    assert.ok(
-      result.includes("**You**") && result.includes("Also handle timeout."),
-    );
-  });
-
-  it("includes comment id as HTML comment for agent reference", () => {
-    const session = makeSession({
-      comments: [makeComment({ id: "my-uuid-123" })],
-    });
-    const result = buildMd(session, "");
-    assert.ok(result.includes("<!-- commentId: my-uuid-123 -->"));
+  it("specifies the reply filename and comment identifier", () => {
+    const result = buildMd(makeSession(), "");
+    assert.ok(result.includes("<timestamp>-<commentId>.json"));
+    assert.ok(result.includes('"commentId": "<id>"'));
   });
 
   it("includes agent reply instructions", () => {

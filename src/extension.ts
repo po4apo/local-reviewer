@@ -6,6 +6,7 @@ import {
   GitContentProvider,
   DiffPanel,
   pickScope,
+  pickCommit,
   extractDiffSnippet,
   resolveFilePathFromUri,
   getRootFsPathFromGitUri,
@@ -13,7 +14,6 @@ import {
 import {
   loadSession,
   saveSession,
-  clearSession,
   addComment,
   addReply,
   updateComment,
@@ -210,7 +210,11 @@ function updateStatusBar(): void {
     0,
   );
   const totalViewed = active.reduce(
-    (n, s) => n + (s.session!.viewedFiles?.length ?? 0),
+    (n, s) =>
+      n +
+      (s.diffPanel?.openedFiles.filter((f) =>
+        s.session!.viewedFiles?.includes(f),
+      ).length ?? 0),
     0,
   );
   const totalFiles = active.reduce(
@@ -333,15 +337,19 @@ function setupWatchers(
       log(
         `session-watcher: json changed for ${path.basename(rootUri.fsPath)}, reloading`,
       );
-      state.session = onDisk;
-      state.diffPanel?.clearThreads();
+
       if (state.diffPanel) {
-        state.diffPanel.openDiffEditors(onDisk.scope).then(() => {
-          state.diffPanel!.attachCommentThreads(onDisk);
-          _fileTreeProvider?.update(_repos);
-          updateStatusBar();
-        });
+        state.diffPanel
+          .openDiffEditors(onDisk.scope, true)
+          .then(() => {
+            state.session = onDisk;
+            state.diffPanel!.attachCommentThreads(onDisk);
+            _fileTreeProvider?.update(_repos);
+            updateStatusBar();
+          })
+          .catch((err) => log("Session reload failed: " + String(err)));
       } else {
+        state.session = onDisk;
         _fileTreeProvider?.update(_repos);
         updateStatusBar();
       }
@@ -482,10 +490,7 @@ function setupWatchers(
         replies: [],
       };
       mutateSession(state, (s) => addComment(s, comment));
-      const diffEntry = state.diffPanel.getDiffUris(parsed.filePath);
-      const uri = diffEntry
-        ? diffEntry[1]
-        : vscode.Uri.joinPath(state.diffPanel.gitSvc.rootUri, parsed.filePath);
+      const uri = state.diffPanel.commentUri(parsed.filePath);
       const thread = state.diffPanel.commentController.createCommentThread(
         uri,
         new vscode.Range(comment.lineNumber, 0, comment.lineNumber, 0),
@@ -543,9 +548,10 @@ async function initRepoState(
   await ensureTmpGitignored(rootUri.fsPath);
   await ensureAgentDirs(rootUri.fsPath);
 
-  getGitService(log, rootUri)
-    .then((gitSvc) => {
+  await getGitService(log, rootUri)
+    .then(async (gitSvc) => {
       if (!gitSvc) {
+        _repos.delete(key);
         log(`initRepoState: no git for ${rootUri.fsPath}`);
         return;
       }
@@ -601,7 +607,7 @@ async function initRepoState(
         log(
           `initRepoState: restoring ${existing.comments.length} comments for ${path.basename(rootUri.fsPath)}, scope=${existing.scope.kind}`,
         );
-        state.diffPanel
+        await state.diffPanel
           .openDiffEditors(existing.scope)
           .then(() => {
             const fileCount = state.diffPanel!.openedFiles.length;
@@ -620,9 +626,12 @@ async function initRepoState(
               );
             }
           })
-          .catch((err) =>
-            log(`initRepoState: openDiffEditors ERROR — ${String(err)}`),
-          );
+          .catch((err) => {
+            log(`initRepoState: openDiffEditors ERROR — ${String(err)}`);
+            void vscode.window.showErrorMessage(
+              "Local Reviewer: Cannot restore review. " + String(err),
+            );
+          });
       } else {
         log(
           `initRepoState: no session found for ${path.basename(rootUri.fsPath)}`,
@@ -725,11 +734,13 @@ export async function activate(
   );
 
   // Init all workspace folders
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    initRepoState(folder.uri, context).catch((err) =>
-      log(`initRepoState error: ${String(err)}`),
-    );
-  }
+  await Promise.all(
+    (vscode.workspace.workspaceFolders ?? []).map((folder) =>
+      initRepoState(folder.uri, context).catch((err) =>
+        log("initRepoState: " + String(err)),
+      ),
+    ),
+  );
 
   // Watch for workspace folder add/remove
   context.subscriptions.push(
@@ -750,42 +761,51 @@ export async function activate(
   );
 
   context.subscriptions.push(
-    // ── Start Review ──────────────────────────────────────────────────────
-    vscode.commands.registerCommand("local-reviewer.startReview", async () => {
-      const state = await getActiveStateAsync();
-      if (!state?.diffPanel) {
-        vscode.window.showErrorMessage(
-          "Local Reviewer: No git repository found.",
-        );
-        return;
-      }
-      let scope = state.session?.scope;
-      if (!scope) {
-        scope = await pickScope(state.diffPanel.gitSvc);
-        if (!scope) return;
-      }
-      log(
-        `startReview: repo=${path.basename(state.rootUri.fsPath)} scope=${JSON.stringify(scope)}`,
-      );
-      if (state.session) {
-        state.session = { ...state.session, scope };
-        saveSessionGuarded(state.session, state.jsonPath);
-      } else {
-        state.session = createSession(scope);
-        saveSessionGuarded(state.session, state.jsonPath);
-      }
-      updateStatusBar();
-      await state.diffPanel.openDiffEditors(scope);
-      log(
-        `startReview: openDiffEditors done — ${state.diffPanel.openedFiles.length} files for ${path.basename(state.rootUri.fsPath)}`,
-      );
-      state.diffPanel.attachCommentThreads(state.session);
-      const fileStatuses = state.diffPanel.parseFileStatuses();
-      state.session = { ...state.session, fileStatuses };
-      saveSessionGuarded(state.session, state.jsonPath);
-      _fileTreeProvider?.update(_repos);
-      await _fileTreeProvider?.focus();
-    }),
+    ...(
+      ["startReview", "reviewCommit", "changeReviewScope", "newReview"] as const
+    ).map((command) =>
+      vscode.commands.registerCommand("local-reviewer." + command, async () => {
+        try {
+          const state = await getActiveStateAsync();
+          if (!state?.diffPanel) throw new Error("No git repository found.");
+          const panel = state.diffPanel;
+          const scope =
+            command === "reviewCommit"
+              ? await pickCommit(panel.gitSvc)
+              : command === "startReview" && state.session
+                ? state.session.scope
+                : await pickScope(panel.gitSvc);
+          if (!scope) return;
+          const fresh = command === "newReview";
+          if (fresh && state.session?.comments.length) {
+            const confirm = await vscode.window.showWarningMessage(
+              `Discard ${state.session.comments.length} comment(s) and start a new review?`,
+              { modal: true },
+              "Start New",
+            );
+            if (confirm !== "Start New") return;
+          }
+          await panel.openDiffEditors(scope, command !== "startReview");
+          const session =
+            fresh || !state.session ? createSession(scope) : state.session;
+          state.session = {
+            ...session,
+            scope,
+            fileStatuses: panel.parseFileStatuses(),
+          };
+          saveSessionGuarded(state.session, state.jsonPath);
+          panel.attachCommentThreads(state.session);
+          updateStatusBar();
+          _fileTreeProvider?.update(_repos);
+          await _fileTreeProvider?.focus();
+        } catch (error) {
+          log(command + ": " + String(error));
+          void vscode.window.showErrorMessage(
+            "Local Reviewer: " + String(error),
+          );
+        }
+      }),
+    ),
 
     // ── Quick Agent Review ────────────────────────────────────────────────
     vscode.commands.registerCommand(
@@ -800,15 +820,14 @@ export async function activate(
             return;
           }
           const scope = { kind: "all_changes" as const };
-          if (state.session) {
-            state.session = { ...state.session, scope };
-            saveSessionGuarded(state.session, state.jsonPath);
-          } else {
-            state.session = createSession(scope);
-            saveSessionGuarded(state.session, state.jsonPath);
-          }
+          await state.diffPanel.openDiffEditors(scope, true);
+          state.session = {
+            ...(state.session ?? createSession(scope)),
+            scope,
+            fileStatuses: state.diffPanel.parseFileStatuses(),
+          };
+          saveSessionGuarded(state.session, state.jsonPath);
           updateStatusBar();
-          await state.diffPanel.openDiffEditors(scope);
           state.diffPanel.attachCommentThreads(state.session);
           _fileTreeProvider?.update(_repos);
           const [guidelines, baseBranch] = await Promise.all([
@@ -826,7 +845,7 @@ export async function activate(
                 return null;
               }
             })(),
-            state.diffPanel.gitSvc.getBaseBranch(),
+            state.diffPanel.baseBranch,
           ]);
           const prompt = generateFullContextPrompt(
             state.diffPanel.rawDiff,
@@ -836,6 +855,7 @@ export async function activate(
             baseBranch,
             path.basename(state.rootUri.fsPath),
             state.session,
+            state.diffPanel.openedFiles,
           );
           await ensureAgentDirs(state.rootUri.fsPath);
           await vscode.env.clipboard.writeText(prompt);
@@ -850,39 +870,6 @@ export async function activate(
         }
       },
     ),
-
-    // ── New Review ────────────────────────────────────────────────────────
-    vscode.commands.registerCommand("local-reviewer.newReview", async () => {
-      const state = await getActiveStateAsync();
-      if (!state?.diffPanel) {
-        vscode.window.showErrorMessage(
-          "Local Reviewer: No git repository found.",
-        );
-        return;
-      }
-      if (state.session && state.session.comments.length > 0) {
-        const confirm = await vscode.window.showWarningMessage(
-          `Discard ${state.session.comments.length} comment(s) and start a new review?`,
-          { modal: true },
-          "Start New",
-        );
-        if (confirm !== "Start New") return;
-      }
-      state.session = null;
-      state.diffPanel.clearThreads();
-      await state.diffPanel.closeDiffEditors();
-      clearSession(state.jsonPath);
-      updateStatusBar();
-      _fileTreeProvider?.update(_repos);
-      const scope = await pickScope(state.diffPanel.gitSvc);
-      if (!scope) return;
-      state.session = createSession(scope);
-      saveSessionGuarded(state.session, state.jsonPath);
-      updateStatusBar();
-      await state.diffPanel.openDiffEditors(scope);
-      state.diffPanel.attachCommentThreads(state.session);
-      _fileTreeProvider?.update(_repos);
-    }),
 
     // ── Save Comment ──────────────────────────────────────────────────────
     vscode.commands.registerCommand(
@@ -1098,12 +1085,8 @@ export async function activate(
           let filePath = item?.filePath;
           if (!filePath) {
             const activeUri = vscode.window.activeTextEditor?.document.uri;
-            if (activeUri?.scheme === "file" && state.rootUri) {
-              const root = state.rootUri.fsPath;
-              if (activeUri.fsPath.startsWith(root + path.sep)) {
-                filePath = activeUri.fsPath.slice(root.length + 1);
-              }
-            }
+            if (activeUri)
+              filePath = resolveFilePathFromUri(activeUri, state.rootUri);
           }
           if (!filePath) return;
           mutateSession(state, (s) => toggleFileViewed(s, filePath!));
@@ -1115,13 +1098,13 @@ export async function activate(
 
     vscode.commands.registerCommand("local-reviewer.submitReview", async () => {
       const state = await getActiveStateAsync();
-      if (!state?.session) {
+      if (!state?.session || !state.diffPanel?.scopeLabel) {
         vscode.window.showInformationMessage(
           'No active review. Run "Start Review" first.',
         );
         return;
       }
-      const baseBranch = await state.diffPanel?.gitSvc.getBaseBranch();
+      const baseBranch = state.diffPanel.baseBranch;
       const output = buildOutput(
         state.session,
         "",
@@ -1137,13 +1120,13 @@ export async function activate(
 
     vscode.commands.registerCommand("local-reviewer.exportReview", async () => {
       const state = await getActiveStateAsync();
-      if (!state?.session) {
+      if (!state?.session || !state.diffPanel?.scopeLabel) {
         vscode.window.showInformationMessage(
           'No active review. Run "Start Review" first.',
         );
         return;
       }
-      const baseBranch = await state.diffPanel?.gitSvc.getBaseBranch();
+      const baseBranch = state.diffPanel.baseBranch;
       const output = buildOutput(
         state.session,
         "",
@@ -1204,14 +1187,14 @@ export async function activate(
       async () => {
         try {
           const state = await getActiveStateAsync();
-          if (!state?.diffPanel || !state.session) {
+          if (!state?.diffPanel?.scopeLabel || !state.session) {
             vscode.window.showInformationMessage(
               'No active review. Run "Start Review" first.',
             );
             return;
           }
           await ensureAgentDirs(state.rootUri.fsPath);
-          const baseBranch = await state.diffPanel.gitSvc.getBaseBranch();
+          const baseBranch = state.diffPanel.baseBranch;
           const prompt = generateReviewPrompt(
             state.diffPanel.rawDiff,
             state.session.scope,
@@ -1219,6 +1202,7 @@ export async function activate(
             baseBranch,
             path.basename(state.rootUri.fsPath),
             state.session,
+            state.diffPanel.openedFiles,
           );
           await vscode.env.clipboard.writeText(prompt);
           vscode.window.showInformationMessage(
@@ -1255,7 +1239,7 @@ export async function activate(
       async () => {
         try {
           const state = await getActiveStateAsync();
-          if (!state?.diffPanel || !state.session) {
+          if (!state?.diffPanel?.scopeLabel || !state.session) {
             vscode.window.showInformationMessage(
               'No active review. Run "Start Review" first.',
             );
@@ -1276,7 +1260,7 @@ export async function activate(
                 return null;
               }
             })(),
-            state.diffPanel.gitSvc.getBaseBranch(),
+            state.diffPanel.baseBranch,
           ]);
           await ensureAgentDirs(state.rootUri.fsPath);
           const prompt = generateFullContextPrompt(
@@ -1287,6 +1271,7 @@ export async function activate(
             baseBranch,
             path.basename(state.rootUri.fsPath),
             state.session,
+            state.diffPanel.openedFiles,
           );
           await vscode.env.clipboard.writeText(prompt);
           vscode.window.showInformationMessage(
@@ -1335,9 +1320,8 @@ export async function activate(
         if (!state.diffPanel || !state.session) continue;
         const fresh = loadSession(state.jsonPath);
         if (!fresh) continue;
-        state.session = fresh;
-        state.diffPanel.clearThreads();
         await state.diffPanel.openDiffEditors(fresh.scope);
+        state.session = fresh;
         state.diffPanel.attachCommentThreads(fresh);
         log(
           `refreshRepos: reloaded ${fresh.comments.length} comments for ${path.basename(state.rootUri.fsPath)}`,

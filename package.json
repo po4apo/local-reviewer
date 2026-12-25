@@ -48,6 +48,18 @@
         "icon": "$(play)"
       },
       {
+        "command": "local-reviewer.reviewCommit",
+        "title": "Review Commit",
+        "category": "Local Reviewer",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "local-reviewer.changeReviewScope",
+        "title": "Change Review Scope",
+        "category": "Local Reviewer",
+        "icon": "$(git-compare)"
+      },
+      {
         "command": "local-reviewer.openFileDiff",
         "title": "Open File Diff",
         "category": "Local Reviewer"
@@ -185,6 +197,16 @@
           "command": "local-reviewer.refreshRepos",
           "when": "view == local-reviewer.fileTree",
           "group": "navigation@2"
+        },
+        {
+          "command": "local-reviewer.changeReviewScope",
+          "when": "view == local-reviewer.fileTree",
+          "group": "navigation"
+        },
+        {
+          "command": "local-reviewer.reviewCommit",
+          "when": "view == local-reviewer.fileTree",
+          "group": "navigation"
         }
       ],
       "view/item/context": [
@@ -313,6 +335,12 @@
           ],
           "default": "inline",
           "description": "Diff view layout for code review. 'inline' shows unified diff; 'sideBySide' shows split diff."
+        },
+        "localReviewer.baseBranch": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Local or remote base branch, e.g. origin/develop. Leave blank for automatic detection."
         }
       }
     },

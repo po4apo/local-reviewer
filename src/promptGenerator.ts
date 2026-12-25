@@ -1,3 +1,4 @@
+import { formatGitDiffCommand } from "./outputBuilder";
 import type { ReviewScope, ReviewSession } from "./models";
 
 function formatScopeLabel(scope: ReviewScope, baseBranch?: string): string {
@@ -13,22 +14,6 @@ function formatScopeLabel(scope: ReviewScope, baseBranch?: string): string {
       return `commit ${scope.label}`;
     case "base_branch":
       return `changes vs \`${scope.branch}\``;
-  }
-}
-
-function formatGitDiffCommand(scope: ReviewScope, baseBranch?: string): string {
-  const base = baseBranch ?? "main";
-  switch (scope.kind) {
-    case "all_changes":
-      return `$(git merge-base HEAD ${base})..HEAD`;
-    case "staged":
-      return "--cached";
-    case "uncommitted":
-      return "HEAD";
-    case "commit":
-      return `${scope.sha}^ ${scope.sha}`;
-    case "base_branch":
-      return `$(git merge-base HEAD ${scope.branch})..HEAD`;
   }
 }
 
@@ -62,13 +47,16 @@ export function generateReviewPrompt(
   baseBranch?: string,
   repoName?: string,
   session?: ReviewSession | null,
+  files?: readonly string[],
 ): string {
   // Parse changed file list from diff
-  const changedFiles = rawDiff
-    .split("\n")
-    .filter((l) => l.startsWith("+++ b/"))
-    .map((l) => l.slice(6).trim())
-    .filter((f) => f && f !== "/dev/null");
+  const changedFiles =
+    files ??
+    rawDiff
+      .split("\n")
+      .filter((l) => l.startsWith("+++ b/"))
+      .map((l) => l.slice(6).trim())
+      .filter((f) => f && f !== "/dev/null");
   const uniqueFiles = [...new Set(changedFiles)];
 
   const commentsDir = workspaceRoot
@@ -128,7 +116,7 @@ export function generateReviewPrompt(
     `**Changed files** (${uniqueFiles.length}):`,
     ...uniqueFiles.map((f) => `- \`${f}\``),
     "",
-    `Full diff: \`git diff ${diffCmd}\``,
+    `Full diff: \`${diffCmd}\``,
     "",
     `Prior review state (existing comments, replies): \`${reviewFile}\``,
     "Re-read this before leaving comments to avoid duplicating existing threads.",
@@ -204,6 +192,7 @@ export function generateFullContextPrompt(
   baseBranch?: string,
   repoName?: string,
   session?: ReviewSession | null,
+  files?: readonly string[],
 ): string {
   const parts: string[] = [];
 
@@ -219,6 +208,7 @@ export function generateFullContextPrompt(
       baseBranch,
       repoName,
       session,
+      files,
     ),
   );
   return parts.join("\n");

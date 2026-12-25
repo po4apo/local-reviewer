@@ -4,7 +4,9 @@ import { downloadAndUnzipVSCode, runTests } from "@vscode/test-electron";
 
 async function main(): Promise<void> {
   try {
-    let vscodeExecutablePath = await downloadAndUnzipVSCode("stable");
+    let vscodeExecutablePath =
+      process.env.VSCODE_EXECUTABLE_PATH ??
+      (await downloadAndUnzipVSCode("stable"));
 
     // VS Code 1.131+ on macOS renamed the executable from 'Electron' to 'Code'
     // Mirror the same fix from the GitHub PR extension's runTests.ts

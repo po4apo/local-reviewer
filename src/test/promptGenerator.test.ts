@@ -12,9 +12,9 @@ describe("promptGenerator", () => {
     '--- a/src/api.ts\n+++ b/src/api.ts\n@@ -1,3 +1,4 @@\n+import x from "y";\n';
 
   describe("generateReviewPrompt", () => {
-    it("starts with reviewer instruction", () => {
+    it("starts with review heading", () => {
       const result = generateReviewPrompt(rawDiff, scope);
-      assert.ok(result.startsWith("You are an AI code reviewer"));
+      assert.ok(result.startsWith("# Code Review"));
     });
 
     it("includes comment mechanics (tmp/agent-comments/)", () => {
@@ -68,7 +68,7 @@ describe("promptGenerator", () => {
         kind: "base_branch",
         branch: "release/1.0",
       });
-      assert.ok(result.includes("changes vs release/1.0"));
+      assert.ok(result.includes("changes vs `release/1.0`"));
     });
   });
 
@@ -109,7 +109,7 @@ describe("promptGenerator", () => {
 
     it("includes the review prompt", () => {
       const result = generateFullContextPrompt(rawDiff, scope, null);
-      assert.ok(result.includes("You are an AI code reviewer"));
+      assert.ok(result.includes("# Code Review"));
       assert.ok(result.includes("src/api.ts"));
     });
 

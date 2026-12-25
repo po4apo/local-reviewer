@@ -5,19 +5,23 @@ export const OUTPUT_FORMAT: "md" | "xml" = "md";
 
 // ─── MD builder ───────────────────────────────────────────────────────────────
 
-function formatGitDiffCommand(scope: ReviewScope, baseBranch?: string): string {
-  const base = baseBranch ?? "main";
+export function formatGitDiffCommand(
+  scope: ReviewScope,
+  baseBranch?: string,
+): string {
   switch (scope.kind) {
     case "all_changes":
-      return `$(git merge-base HEAD ${base})..HEAD`;
+    case "base_branch": {
+      const base =
+        scope.kind === "base_branch" ? scope.branch : (baseBranch ?? "main");
+      return "git diff '" + base.replaceAll("'", "'\\''") + "...HEAD' --";
+    }
     case "staged":
-      return "--cached";
+      return "git diff --cached";
     case "uncommitted":
-      return "HEAD";
+      return "git diff HEAD";
     case "commit":
-      return `${scope.sha}^ ${scope.sha}`;
-    case "base_branch":
-      return `$(git merge-base HEAD ${scope.branch})..HEAD`;
+      return `git show --format= --root --diff-merges=first-parent -p ${scope.sha} --`;
   }
 }
 
@@ -59,7 +63,7 @@ export function buildMd(
     "",
     "Read that file first — it has all comments, file paths, line numbers, and any prior conversation.",
     "",
-    `To see the full diff: \`git diff ${formatGitDiffCommand(session.scope, baseBranch)}\``,
+    `To see the full diff: \`${formatGitDiffCommand(session.scope, baseBranch)}\``,
     "",
     "---",
     "",

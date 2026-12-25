@@ -11,11 +11,15 @@ export function buildGitUri(
   ref: string,
   filePath: string,
   rootUri?: vscode.Uri,
+  blobPath = filePath,
 ): vscode.Uri {
+  const params = new URLSearchParams();
+  if (rootUri) params.set("root", rootUri.fsPath);
+  if (blobPath !== filePath) params.set("blob", blobPath);
   return vscode.Uri.from({
     scheme: SCHEME,
     path: `/${encodeURIComponent(ref)}/${filePath}`,
-    query: rootUri ? `root=${encodeURIComponent(rootUri.fsPath)}` : undefined,
+    query: params.toString(),
   });
 }
 
@@ -40,7 +44,7 @@ function parseGitUri(
   return {
     ref: decodeURIComponent(encodedRef),
     filePath: rest.join("/"),
-    rootFsPath: root ? decodeURIComponent(root) : undefined,
+    rootFsPath: root ?? undefined,
   };
 }
 
@@ -92,33 +96,14 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider {
     if (parsed.ref === "__empty__") {
       return "";
     }
-    return this.gitSvc.getFileAtRef(parsed.ref, parsed.filePath);
+    return this.gitSvc.getFileAtRef(
+      parsed.ref,
+      new URLSearchParams(uri.query).get("blob") ?? parsed.filePath,
+    );
   }
 
   dispose(): void {
     this._onDidChange.dispose();
-  }
-}
-
-// ─── Scope → old ref resolution ──────────────────────────────────────────────
-
-export async function resolveOldRef(
-  scope: ReviewScope,
-  gitSvc: GitService,
-): Promise<string> {
-  switch (scope.kind) {
-    case "staged":
-      return "HEAD";
-    case "uncommitted":
-      return "HEAD";
-    case "all_changes": {
-      const base = await gitSvc.getBaseBranch();
-      return gitSvc.getMergeBase(base, "HEAD");
-    }
-    case "commit":
-      return `${scope.sha}^`;
-    case "base_branch":
-      return gitSvc.getMergeBase(scope.branch, "HEAD");
   }
 }
 
@@ -135,8 +120,11 @@ export function extractDiffSnippet(
 ): string {
   const lines = rawDiff.split("\n");
   const fileHeader = lines.findIndex(
-    (l) =>
-      l.startsWith("--- ") && (l.includes(filePath) || l.endsWith("/dev/null")),
+    (l, i) =>
+      l.startsWith("--- ") &&
+      (lines[i + 1]?.split("\t")[0] === "+++ b/" + filePath ||
+        (lines[i + 1] === "+++ /dev/null" &&
+          l.split("\t")[0] === "--- a/" + filePath)),
   );
   if (fileHeader === -1) {
     return "";
@@ -144,18 +132,19 @@ export function extractDiffSnippet(
 
   // Collect lines from this file's diff section
   const diffLines: string[] = [];
+  const deleted = lines[fileHeader + 1] === "+++ /dev/null";
   let newLine = 0;
   let inHunk = false;
 
   for (let i = fileHeader; i < lines.length; i++) {
     const l = lines[i];
-    if (i > fileHeader && l.startsWith("--- ")) {
+    if (l.startsWith("diff --git ")) {
       break;
     } // next file
     if (l.startsWith("@@")) {
-      const m = l.match(/@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      const m = l.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
       if (m) {
-        newLine = parseInt(m[1], 10) - 1;
+        newLine = parseInt(m[deleted ? 1 : 2], 10) - 1;
         inHunk = true;
       }
       continue;
@@ -163,11 +152,7 @@ export function extractDiffSnippet(
     if (!inHunk) {
       continue;
     }
-    if (l.startsWith("+")) {
-      newLine++;
-    } else if (!l.startsWith("-")) {
-      newLine++;
-    } // context line
+    if (l.startsWith(deleted ? "-" : "+") || l.startsWith(" ")) newLine++;
 
     // Collect 3 lines before and after the target line
     const dist = Math.abs(newLine - 1 - lineNumber);
@@ -229,76 +214,62 @@ export class DiffPanel implements vscode.Disposable {
     return this._threadToCommentId.get(thread);
   }
 
-  async openDiffEditors(scope: ReviewScope): Promise<void> {
-    const [changedFiles, oldRef] = await Promise.all([
-      this.gitSvc.getChangedFiles(scope),
-      resolveOldRef(scope, this.gitSvc),
-    ]);
+  scopeLabel = "";
+  baseBranch?: string;
+  private statuses: NonNullable<ReviewSession["fileStatuses"]> = {};
 
-    this._openedFiles = changedFiles;
-    this._diffUris.clear();
-
-    // Cache raw diff for snippet extraction
-    this._rawDiff = await this.gitSvc.getRawDiff(scope);
-
-    // Parse statuses so we can handle deleted/added files
-    const statuses = this.parseFileStatuses();
-
-    // Build all diff URIs (used by the sidebar) but only open the first file
-    for (const filePath of changedFiles) {
-      const status = statuses[filePath];
-      const oldUri =
-        status === "A"
-          ? buildGitUri("__empty__", filePath, this.gitSvc.rootUri) // added: no old content
-          : buildGitUri(oldRef, filePath, this.gitSvc.rootUri);
-      // Deleted files: right side doesn't exist on disk — use empty git URI so VS Code
-      // shows the diff cleanly instead of "file not found"
-      const newUri =
-        status === "D"
-          ? buildGitUri("__empty__", filePath, this.gitSvc.rootUri)
-          : vscode.Uri.joinPath(this.gitSvc.rootUri, filePath);
-      this._diffUris.set(filePath, [oldUri, newUri]);
+  async openDiffEditors(scope: ReviewScope, replace = false): Promise<void> {
+    const comparison = await this.gitSvc.compare(scope);
+    const root = this.gitSvc.rootUri;
+    const uris = new Map<string, [vscode.Uri, vscode.Uri]>();
+    for (const { path: file, oldPath, status } of comparison.files) {
+      const oldUri = buildGitUri(
+        status === "A" ? "__empty__" : comparison.oldRef,
+        file,
+        root,
+        oldPath,
+      );
+      const ref = status === "D" ? "__empty__" : comparison.newRef;
+      const newUri = ref
+        ? buildGitUri(ref, file, root)
+        : vscode.Uri.joinPath(root, file);
+      // Index contents can change while a previous virtual document is cached.
+      uris.set(file, [
+        oldUri,
+        ref === ":"
+          ? newUri.with({ query: newUri.query + "&index=" + Date.now() })
+          : newUri,
+      ]);
     }
-
-    // Open just the first file — user navigates the rest via the sidebar
-    if (changedFiles.length > 0) {
-      const first = changedFiles[0];
-      const [oldUri, newUri] = this._diffUris.get(first)!;
+    if (replace) await this.closeDiffEditors();
+    const first = comparison.files[0]?.path;
+    if (first) {
       await vscode.commands.executeCommand(
         "vscode.diff",
-        oldUri,
-        newUri,
-        `${path.basename(first)} (Review)`,
+        ...uris.get(first)!,
+        path.basename(first) + " (Review)",
         { renderSideBySide: getSideBySide() },
       );
+    } else {
+      void vscode.window.showInformationMessage(
+        "Local Reviewer: No changes between " + comparison.label,
+      );
     }
+    this.scopeLabel =
+      scope.kind === "commit"
+        ? scope.label || scope.sha
+        : (comparison.base ?? comparison.label);
+    this.baseBranch = comparison.base;
+    this._openedFiles = [...uris.keys()];
+    this._diffUris = uris;
+    this._rawDiff = comparison.raw;
+    this.statuses = Object.fromEntries(
+      comparison.files.map((f) => [f.path, f.status]),
+    );
   }
 
-  /** Parses file statuses (M/A/D/R) from the raw diff header lines. */
-  parseFileStatuses(): Record<string, "M" | "A" | "D" | "R"> {
-    const statuses: Record<string, "M" | "A" | "D" | "R"> = {};
-    const lines = this._rawDiff.split("\n");
-    let currentFile = "";
-    for (const line of lines) {
-      if (line.startsWith("diff --git ")) {
-        const m = line.match(/^diff --git a\/(.+) b\/(.+)$/);
-        currentFile = m?.[2] ?? m?.[1] ?? "";
-        statuses[currentFile] = "M"; // default
-      } else if (line.startsWith("new file mode")) {
-        if (currentFile) {
-          statuses[currentFile] = "A";
-        }
-      } else if (line.startsWith("deleted file mode")) {
-        if (currentFile) {
-          statuses[currentFile] = "D";
-        }
-      } else if (line.startsWith("rename to ")) {
-        if (currentFile) {
-          statuses[currentFile] = "R";
-        }
-      }
-    }
-    return statuses;
+  parseFileStatuses() {
+    return this.statuses;
   }
 
   attachCommentThreads(session: ReviewSession): void {
@@ -308,14 +279,14 @@ export class DiffPanel implements vscode.Disposable {
     }
   }
 
+  commentUri(file: string): vscode.Uri {
+    const pair = this.getDiffUris(file);
+    if (!pair) return vscode.Uri.joinPath(this.gitSvc.rootUri, file);
+    return isEmptyGitUri(pair[1]) ? pair[0] : pair[1];
+  }
+
   private _createThread(comment: ReviewComment): void {
-    const diffEntry = this._diffUris.get(comment.filePath);
-    // For deleted files the new URI is the __empty__ sentinel — anchor to the old side instead
-    const uri = diffEntry
-      ? isEmptyGitUri(diffEntry[1])
-        ? diffEntry[0]
-        : diffEntry[1]
-      : vscode.Uri.joinPath(this.gitSvc.rootUri, comment.filePath);
+    const uri = this.commentUri(comment.filePath);
     const position = new vscode.Position(comment.lineNumber, 0);
     const range = new vscode.Range(position, position);
 
@@ -534,19 +505,18 @@ export class DiffPanel implements vscode.Disposable {
 
   /** Close all diff editor tabs opened by this review. */
   async closeDiffEditors(): Promise<void> {
-    const root = this.gitSvc.rootUri.fsPath;
     const tabs = vscode.window.tabGroups.all
       .flatMap((g) => g.tabs)
       .filter((t) => {
-        const input = t.input as { modified?: vscode.Uri } | undefined;
-        if (input?.modified?.scheme !== "file") {
-          return false;
-        }
-        // Match full path: rootUri/filePath — avoids false positives from shared basename
-        return this._openedFiles.some((f) => {
-          const expectedPath = path.join(root, f);
-          return input?.modified?.fsPath === expectedPath;
-        });
+        const input = t.input;
+        if (!(input instanceof vscode.TabInputTextDiff)) return false;
+        const pair = this.getDiffUris(
+          resolveFilePathFromUri(input.modified, this.gitSvc.rootUri),
+        );
+        return (
+          pair?.[0].toString() === input.original.toString() &&
+          pair[1].toString() === input.modified.toString()
+        );
       });
     for (const tab of tabs) {
       await vscode.window.tabGroups.close(tab);
@@ -615,7 +585,7 @@ export async function pickScope(
   const items: ScopeItem[] = [
     {
       label: "$(git-commit) All changes",
-      description: "Diff from merge base to working tree",
+      description: "Diff from merge base to HEAD",
       scope: { kind: "all_changes" },
     },
     {
@@ -652,23 +622,7 @@ export async function pickScope(
   }
 
   if (picked.needsInput === "commit") {
-    const base = await gitSvc.getBaseBranch();
-    const commits = await gitSvc.getCommits(base);
-    if (commits.length === 0) {
-      vscode.window.showInformationMessage(
-        "No commits found between base branch and HEAD.",
-      );
-      return undefined;
-    }
-    const chosen = await vscode.window.showQuickPick(
-      commits.map((c) => ({
-        label: c.shortSha,
-        description: c.label.slice(c.shortSha.length + 1), // strip "shortSha " prefix correctly
-        scope: { kind: "commit" as const, sha: c.sha, label: c.label },
-      })),
-      { placeHolder: "Select a commit to review", title: "Select Commit" },
-    );
-    return chosen?.scope;
+    return pickCommit(gitSvc);
   }
 
   if (picked.needsInput === "branch") {
@@ -684,4 +638,53 @@ export async function pickScope(
   }
 
   return undefined;
+}
+
+export async function pickCommit(
+  gitSvc: GitService,
+): Promise<ReviewScope | undefined> {
+  const history = await gitSvc.getCommits().catch(() => []);
+  const items: (vscode.QuickPickItem & { sha?: string })[] = [
+    { label: "$(edit) Enter commit SHA…" },
+  ];
+  try {
+    const base = await gitSvc.getBaseBranch();
+    const commits = await gitSvc.getCommits(base);
+    if (commits.length) {
+      items.push(
+        {
+          label: base + "..HEAD (" + commits.length + ")",
+          kind: vscode.QuickPickItemKind.Separator,
+        },
+        ...commits,
+      );
+    }
+  } catch {
+    // History and manual SHA entry also work without a valid base.
+  }
+  const listed = new Set(items.map((item) => item.sha));
+  const remaining = history.filter((commit) => !listed.has(commit.sha));
+  if (remaining.length)
+    items.push(
+      { label: "HEAD history", kind: vscode.QuickPickItemKind.Separator },
+      ...remaining,
+    );
+  const choice = await vscode.window.showQuickPick(items, {
+    title: "Review Commit",
+  });
+  if (!choice) return;
+  const sha =
+    choice.sha ??
+    (
+      await vscode.window.showInputBox({
+        prompt: "Full or abbreviated commit SHA",
+        validateInput: (value) =>
+          /^[a-f0-9]{4,64}$/i.test(value.trim())
+            ? null
+            : "Enter a hexadecimal SHA",
+      })
+    )?.trim();
+  if (!sha) return;
+  const commit = await gitSvc.resolveCommit(sha);
+  return { kind: "commit", sha: commit.sha, label: commit.label };
 }

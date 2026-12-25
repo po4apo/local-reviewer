@@ -43,15 +43,17 @@ The agent implemented a feature. You review its changes and give feedback.
 ```
 Start Review
   → Dropdown: pick what to diff
-      "All changes"       everything vs main/master
+      "All changes"       merge base to HEAD
       "Staged changes"    only git add-ed files
       "Uncommitted"       working tree vs HEAD
-      "Pick a commit"     one specific commit
-      "Pick a base branch" diff vs another branch
+      "Pick a commit"     HEAD history or SHA
+      "Pick a base branch" local or remote branch
   → First diff editor opens, file list appears in sidebar
 Click any line → type comment → Save Comment
 Submit Review → paste prompt into agent chat → agent applies feedback
 ```
+
+Set `localReviewer.baseBranch` per workspace folder to a local or remote branch such as `origin/develop`. Automatic selection prefers a differently named upstream, then `origin/develop`, the remote default and common base branches. **Review Commit** also works without a base. The picker shows up to 100 commits per section.
 
 ### 2. AI agent reviews your code — one command
 
@@ -77,7 +79,7 @@ Extension auto-restores your session on startup. All comment threads re-appear.
 ### 5. Start fresh
 
 ```
-New Review → confirm → pick new diff → clean slate
+New Review → pick new diff → confirm → clean slate
 ```
 
 ---
@@ -87,6 +89,8 @@ New Review → confirm → pick new diff → clean slate
 | Command                         | What it does                                           |
 | ------------------------------- | ------------------------------------------------------ |
 | **Start Review**                | Pick diff scope, open first diff editor + sidebar      |
+| **Review Commit**               | Compare a commit to its first parent by history or SHA |
+| **Change Review Scope**         | Switch scope and keep comments and viewed files        |
 | **Quick Agent Review**          | All changes + copy full context prompt in one step     |
 | **New Review**                  | Discard everything, start over                         |
 | **Show Changed Files**          | Focus the sidebar file tree                            |
