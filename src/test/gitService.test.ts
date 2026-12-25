@@ -1,3 +1,6 @@
+import { buildMd } from "../outputBuilder";
+import { generateReviewPrompt } from "../promptGenerator";
+import { createSession, saveSession, loadSession } from "../commentStore";
 import * as assert from "assert";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
@@ -35,9 +38,11 @@ describe("Git comparisons in a linked worktree", () => {
     cwd = path.join(temp, "work");
     git("mv", "old name", "новое имя");
     git("rm", "removed");
+    write("transient", "temporary\n");
     write("added", "new\n");
     write("change", "after\n");
     second = commit("second");
+    git("rm", "transient");
     write("change", "later\n");
     commit("third");
     write("change", "index\n");
@@ -93,6 +98,7 @@ describe("Git comparisons in a linked worktree", () => {
     );
     assert.deepStrictEqual(diff.files.map((f) => f.status).sort(), [
       "A",
+      "A",
       "D",
       "M",
       "R",
@@ -135,6 +141,70 @@ describe("Git comparisons in a linked worktree", () => {
     );
   });
 
+  it("reviews the net snapshot across adjacent commits and persists the endpoints", async () => {
+    const third = git("rev-parse", "HEAD").trim();
+    const scope = {
+      kind: "commits" as const,
+      shas: [second, third],
+      base: first,
+    };
+    const file = path.join(temp, "session.json");
+    saveSession(createSession(scope), file);
+    const session = loadSession(file)!;
+    assert.deepStrictEqual(session.scope, scope);
+    const diff = await service.compare(session.scope);
+    assert.strictEqual(
+      diff.raw,
+      git("-c", "core.quotePath=false", "diff", "-M", first, third),
+    );
+    assert.ok(!diff.files.some((f) => f.path === "transient"));
+    assert.strictEqual(
+      await service.getFileAtRef(diff.oldRef, "change"),
+      "before\n",
+    );
+    assert.strictEqual(
+      await service.getFileAtRef(diff.newRef!, "change"),
+      "later\n",
+    );
+    const command = "git diff " + first + " " + third + " --";
+    assert.ok(buildMd(session, "").includes(command));
+    assert.ok(generateReviewPrompt(diff.raw, scope).includes(command));
+  });
+
+  it("rejects gaps, reversed ranges and incorrect saved bases", async () => {
+    const third = git("rev-parse", "HEAD").trim();
+    for (const shas of [
+      [first, third],
+      [third, second],
+      [second, second],
+    ]) {
+      await assert.rejects(
+        service.compare({ kind: "commits", shas, base: first }),
+        /consecutive/,
+      );
+    }
+    await assert.rejects(
+      service.compare({ kind: "commits", shas: [second, third], base: second }),
+      /base/,
+    );
+  });
+
+  it("supports ranges starting at the root and ending before HEAD", async () => {
+    const base = await service.getCommitBase(first);
+    const diff = await service.compare({
+      kind: "commits",
+      shas: [first, second],
+      base,
+    });
+    assert.ok(
+      diff.files.length > 0 && diff.files.every((f) => f.status === "A"),
+    );
+    assert.strictEqual(
+      await service.getFileAtRef(diff.newRef!, "change"),
+      "after\n",
+    );
+  });
+
   it("compares merge commits against parent one", async () => {
     const tree = git("rev-parse", "HEAD^{tree}").trim();
     const merge = git(
@@ -155,8 +225,26 @@ describe("Git comparisons in a linked worktree", () => {
     assert.strictEqual(diff.oldRef, second);
     assert.deepStrictEqual(
       diff.files.map((f) => f.path),
-      ["change"],
+      ["change", "transient"],
     );
     assert.strictEqual(diff.raw, git("diff", merge + "^1", merge));
+
+    const range = await service.compare({
+      kind: "commits",
+      shas: [second, merge],
+      base: first,
+    });
+    assert.strictEqual(
+      range.raw,
+      git("-c", "core.quotePath=false", "diff", "-M", first, merge),
+    );
+    await assert.rejects(
+      service.compare({
+        kind: "commits",
+        shas: [first, merge],
+        base: await service.getCommitBase(first),
+      }),
+      /consecutive/,
+    );
   });
 });

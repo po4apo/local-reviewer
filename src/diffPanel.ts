@@ -579,7 +579,7 @@ export async function pickScope(
 ): Promise<ReviewScope | undefined> {
   type ScopeItem = vscode.QuickPickItem & {
     scope?: ReviewScope;
-    needsInput?: "commit" | "branch";
+    needsInput?: "commit" | "commits" | "branch";
   };
 
   const items: ScopeItem[] = [
@@ -604,6 +604,11 @@ export async function pickScope(
       needsInput: "commit",
     },
     {
+      label: "$(git-pull-request) Review multiple commits…",
+      description: "One combined diff",
+      needsInput: "commits",
+    },
+    {
       label: "$(git-branch) Pick a base branch…",
       description: "All changes vs another branch",
       needsInput: "branch",
@@ -624,6 +629,8 @@ export async function pickScope(
   if (picked.needsInput === "commit") {
     return pickCommit(gitSvc);
   }
+
+  if (picked.needsInput === "commits") return pickCommits(gitSvc);
 
   if (picked.needsInput === "branch") {
     const branches = await gitSvc.getBranches();
@@ -687,4 +694,47 @@ export async function pickCommit(
   if (!sha) return;
   const commit = await gitSvc.resolveCommit(sha);
   return { kind: "commit", sha: commit.sha, label: commit.label };
+}
+
+// Git lists the newest commit first. Preserve that order across filtering
+// and checkbox clicks, then persist the selected chain oldest first.
+export async function pickCommits(
+  gitSvc: GitService,
+): Promise<ReviewScope | undefined> {
+  const history = await gitSvc.getCommits(undefined, true);
+  if (history.length < 2) {
+    void vscode.window.showInformationMessage(
+      "Review Multiple Commits requires at least two commits on HEAD's first-parent history.",
+    );
+    return;
+  }
+  let items = history.map((commit) => ({ ...commit, picked: false }));
+  let placeHolder = "Select consecutive commits with Space, then press Enter";
+  while (true) {
+    const picked = await vscode.window.showQuickPick(items, {
+      title: "Review Multiple Commits — HEAD first-parent history",
+      canPickMany: true,
+      placeHolder,
+    });
+    if (!picked?.length) return;
+    const selected = new Set(picked.map((item) => item.sha));
+    const indices = history.flatMap((c, i) => (selected.has(c.sha) ? [i] : []));
+    if (
+      indices.length >= 2 &&
+      indices.at(-1)! - indices[0] + 1 === indices.length
+    ) {
+      const shas = indices.reverse().map((i) => history[i].sha);
+      return {
+        kind: "commits",
+        shas,
+        base: await gitSvc.getCommitBase(shas[0]),
+      };
+    }
+    placeHolder =
+      "Select at least two consecutive commits. Fill any gaps or press Esc to cancel.";
+    items = history.map((commit) => ({
+      ...commit,
+      picked: selected.has(commit.sha),
+    }));
+  }
 }

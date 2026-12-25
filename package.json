@@ -54,6 +54,12 @@
         "icon": "$(git-commit)"
       },
       {
+        "command": "local-reviewer.reviewCommits",
+        "title": "Review Multiple Commits",
+        "category": "Local Reviewer",
+        "icon": "$(git-pull-request)"
+      },
+      {
         "command": "local-reviewer.changeReviewScope",
         "title": "Change Review Scope",
         "category": "Local Reviewer",
@@ -205,6 +211,11 @@
         },
         {
           "command": "local-reviewer.reviewCommit",
+          "when": "view == local-reviewer.fileTree",
+          "group": "navigation"
+        },
+        {
+          "command": "local-reviewer.reviewCommits",
           "when": "view == local-reviewer.fileTree",
           "group": "navigation"
         }

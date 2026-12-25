@@ -7,6 +7,7 @@ import {
   DiffPanel,
   pickScope,
   pickCommit,
+  pickCommits,
   extractDiffSnippet,
   resolveFilePathFromUri,
   getRootFsPathFromGitUri,
@@ -762,7 +763,13 @@ export async function activate(
 
   context.subscriptions.push(
     ...(
-      ["startReview", "reviewCommit", "changeReviewScope", "newReview"] as const
+      [
+        "startReview",
+        "reviewCommit",
+        "reviewCommits",
+        "changeReviewScope",
+        "newReview",
+      ] as const
     ).map((command) =>
       vscode.commands.registerCommand("local-reviewer." + command, async () => {
         try {
@@ -772,9 +779,11 @@ export async function activate(
           const scope =
             command === "reviewCommit"
               ? await pickCommit(panel.gitSvc)
-              : command === "startReview" && state.session
-                ? state.session.scope
-                : await pickScope(panel.gitSvc);
+              : command === "reviewCommits"
+                ? await pickCommits(panel.gitSvc)
+                : command === "startReview" && state.session
+                  ? state.session.scope
+                  : await pickScope(panel.gitSvc);
           if (!scope) return;
           const fresh = command === "newReview";
           if (fresh && state.session?.comments.length) {

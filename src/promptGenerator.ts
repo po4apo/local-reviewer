@@ -1,21 +1,5 @@
-import { formatGitDiffCommand } from "./outputBuilder";
+import { formatGitDiffCommand, formatScopeLabel } from "./outputBuilder";
 import type { ReviewScope, ReviewSession } from "./models";
-
-function formatScopeLabel(scope: ReviewScope, baseBranch?: string): string {
-  const base = baseBranch ?? "main";
-  switch (scope.kind) {
-    case "all_changes":
-      return `all changes vs \`${base}\``;
-    case "staged":
-      return "staged changes";
-    case "uncommitted":
-      return "uncommitted changes vs HEAD";
-    case "commit":
-      return `commit ${scope.label}`;
-    case "base_branch":
-      return `changes vs \`${scope.branch}\``;
-  }
-}
 
 /** Comments that have at least one reply from the human reviewer ("You"). */
 function pendingThreads(

@@ -7,6 +7,7 @@ describe("Extension", () => {
     const expected = [
       "local-reviewer.startReview",
       "local-reviewer.reviewCommit",
+      "local-reviewer.reviewCommits",
       "local-reviewer.changeReviewScope",
       "local-reviewer.newReview",
       "local-reviewer.submitReview",

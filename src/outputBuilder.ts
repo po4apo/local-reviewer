@@ -20,12 +20,17 @@ export function formatGitDiffCommand(
       return "git diff --cached";
     case "uncommitted":
       return "git diff HEAD";
+    case "commits":
+      return `git diff ${scope.base} ${scope.shas.at(-1)} --`;
     case "commit":
       return `git show --format= --root --diff-merges=first-parent -p ${scope.sha} --`;
   }
 }
 
-function formatScopeLabel(scope: ReviewScope, baseBranch?: string): string {
+export function formatScopeLabel(
+  scope: ReviewScope,
+  baseBranch?: string,
+): string {
   const base = baseBranch ?? "main";
   switch (scope.kind) {
     case "all_changes":
@@ -34,6 +39,8 @@ function formatScopeLabel(scope: ReviewScope, baseBranch?: string): string {
       return "staged changes";
     case "uncommitted":
       return "uncommitted changes vs HEAD";
+    case "commits":
+      return `${scope.shas.length} consecutive commits (${scope.shas.map((sha) => sha.slice(0, 7)).join(", ")})`;
     case "commit":
       return `commit ${scope.label}`;
     case "base_branch":

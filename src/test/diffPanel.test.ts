@@ -5,6 +5,7 @@ import {
   buildGitUri,
   GitContentProvider,
   pickCommit,
+  pickCommits,
   DiffPanel,
   extractDiffSnippet,
 } from "../diffPanel";
@@ -31,6 +32,7 @@ function makeMockGitService(overrides: Partial<GitService> = {}): GitService {
     resolveCommit: sinon.stub(),
     getBaseBranch: sinon.stub().resolves("main"),
     getCommits: sinon.stub().resolves([]),
+    getCommitBase: sinon.stub().resolves("base"),
     compare: sinon.stub().resolves(comparison(["src/api.ts", "src/models.ts"])),
     getFileAtRef: sinon.stub().resolves("file content"),
 
@@ -449,5 +451,53 @@ describe("DiffPanel", () => {
         .filter((c) => c.args[0] === "vscode.diff");
       assert.strictEqual(diffCalls.length, 1);
     });
+  });
+});
+
+describe("pickCommits", () => {
+  afterEach(() => sinon.restore());
+  const history = ["3333333", "2222222", "1111111"].map((sha) => ({
+    sha,
+    shortSha: sha,
+    label: sha,
+  }));
+
+  it("reopens a gapped selection and orders the corrected range by history", async () => {
+    const svc = makeMockGitService({
+      getCommits: sinon.stub().resolves(history),
+    });
+    const picker = sinon.stub(
+      vscode.window,
+      "showQuickPick",
+    ) as sinon.SinonStub;
+    picker.onFirstCall().resolves([history[2], history[0]]);
+    picker.onSecondCall().resolves([history[1], history[0], history[2]]);
+    assert.deepStrictEqual(await pickCommits(svc), {
+      kind: "commits",
+      shas: ["1111111", "2222222", "3333333"],
+      base: "base",
+    });
+    assert.ok(picker.firstCall.args[1].canPickMany);
+    assert.deepStrictEqual(
+      picker.secondCall.args[0].map((c: vscode.QuickPickItem) => c.picked),
+      [true, false, true],
+    );
+    assert.ok(
+      (svc.getCommitBase as sinon.SinonStub).calledOnceWithExactly("1111111"),
+    );
+  });
+
+  it("allows cancellation after selecting only one commit", async () => {
+    const svc = makeMockGitService({
+      getCommits: sinon.stub().resolves(history),
+    });
+    const picker = sinon.stub(
+      vscode.window,
+      "showQuickPick",
+    ) as sinon.SinonStub;
+    picker.onFirstCall().resolves([history[0]]);
+    picker.onSecondCall().resolves(undefined);
+    assert.strictEqual(await pickCommits(svc), undefined);
+    assert.ok((svc.getCommitBase as sinon.SinonStub).notCalled);
   });
 });

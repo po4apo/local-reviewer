@@ -1,4 +1,5 @@
 import { execFile } from "child_process";
+import { devNull } from "os";
 import { promisify } from "util";
 import * as vscode from "vscode";
 import type { ReviewScope, CommitInfo } from "./models";
@@ -24,7 +25,8 @@ export interface GitService {
   readonly rootUri: vscode.Uri;
   getBranches(): Promise<string[]>;
   getBaseBranch(): Promise<string>;
-  getCommits(base?: string): Promise<CommitInfo[]>;
+  getCommits(base?: string, firstParent?: boolean): Promise<CommitInfo[]>;
+  getCommitBase(sha: string): Promise<string>;
   resolveCommit(sha: string): Promise<CommitInfo>;
   compare(scope: ReviewScope): Promise<Comparison>;
   getFileAtRef(ref: string, filePath: string): Promise<string>;
@@ -128,9 +130,10 @@ export class ChildProcessGitService implements GitService {
     return base;
   }
 
-  async getCommits(base?: string): Promise<CommitInfo[]> {
+  async getCommits(base?: string, firstParent = false): Promise<CommitInfo[]> {
     const log = await this.run(
       "log",
+      ...(firstParent ? ["--first-parent"] : []),
       "--format=%H%x00%s",
       "-100",
       "--end-of-options",
@@ -152,6 +155,19 @@ export class ChildProcessGitService implements GitService {
     return commitInfo(line.trimEnd());
   }
 
+  async getCommitBase(sha: string): Promise<string> {
+    // At a shallow boundary the real parent may be missing locally. Only an
+    // actual root commit should be compared with the empty tree.
+    const header = (await this.run("cat-file", "commit", "--", sha)).split(
+      "\n\n",
+      1,
+    )[0];
+    const parent = header.match(/^parent ([0-9a-f]+)$/m)?.[1];
+    return (
+      parent ?? (await this.run("hash-object", "-t", "tree", devNull)).trim()
+    );
+  }
+
   async compare(scope: ReviewScope): Promise<Comparison> {
     let oldRef = "HEAD";
     let newRef: string | undefined;
@@ -160,20 +176,52 @@ export class ChildProcessGitService implements GitService {
     let args: string[];
     if (scope.kind === "commit") {
       newRef = (await this.resolveCommit(scope.sha)).sha;
-      // Read the actual parent even at a shallow boundary. Missing objects
-      // must fail the comparison instead of presenting a false root commit.
-      const header = (await this.run("cat-file", "commit", newRef)).split(
-        "\n\n",
-        1,
-      )[0];
-      oldRef = header.match(/^parent ([0-9a-f]+)$/m)?.[1] ?? "";
+      oldRef = await this.getCommitBase(newRef);
+      label = oldRef.slice(0, 8) + " → " + newRef.slice(0, 8);
+      args = ["diff", oldRef, newRef];
+    } else if (scope.kind === "commits") {
+      // Sessions can be edited on disk. Verify the whole chain before using
+      // either endpoint, even when HEAD has moved since selection.
+      const { shas } = scope;
+      if (
+        !Array.isArray(shas) ||
+        shas.length < 2 ||
+        !shas.every(
+          (sha) =>
+            typeof sha === "string" &&
+            /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha),
+        )
+      ) {
+        throw new Error("Invalid commit selection.");
+      }
+      newRef = shas.at(-1)! as string;
+      const chain = (
+        await this.run(
+          "rev-list",
+          "--first-parent",
+          "--reverse",
+          "--max-count=" + shas.length,
+          newRef,
+          "--",
+        )
+      )
+        .trim()
+        .split("\n");
+      if (shas.some((sha, i) => sha !== chain[i])) {
+        throw new Error(
+          "Select consecutive commits on the first-parent history.",
+        );
+      }
+      oldRef = await this.getCommitBase(shas[0]);
+      if (oldRef !== scope.base)
+        throw new Error("The saved commit range has a different base.");
       label =
-        (oldRef ? oldRef.slice(0, 8) : "empty tree") +
+        shas.length +
+        " commits · " +
+        shas[0].slice(0, 7) +
         " → " +
-        newRef.slice(0, 8);
-      args = oldRef
-        ? ["diff", oldRef, newRef]
-        : ["diff-tree", "--root", "--no-commit-id", "-r", newRef];
+        newRef.slice(0, 7);
+      args = ["diff", oldRef, newRef];
     } else if (scope.kind === "staged") {
       args = ["diff", "--cached"];
       label = "HEAD → index";

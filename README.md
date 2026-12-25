@@ -55,6 +55,8 @@ Submit Review → paste prompt into agent chat → agent applies feedback
 
 Set `localReviewer.baseBranch` per workspace folder to a local or remote branch such as `origin/develop`. Automatic selection prefers a differently named upstream, then `origin/develop`, the remote default and common base branches. **Review Commit** also works without a base. The picker shows up to 100 commits per section.
 
+Use **Review Multiple Commits** from the sidebar or **Change Review Scope**. Mark two or more adjacent entries with Space and press Enter. The picker follows the first parent of each merge, newest first, for up to 100 commits. A gap reopens the picker with your selections intact. The diff compares the parent of the oldest selected commit with the newest selected commit. Changes that cancel each other disappear. Reopening the session uses the saved revisions even after HEAD moves.
+
 ### 2. AI agent reviews your code — one command
 
 ```
@@ -90,6 +92,7 @@ New Review → pick new diff → confirm → clean slate
 | ------------------------------- | ------------------------------------------------------ |
 | **Start Review**                | Pick diff scope, open first diff editor + sidebar      |
 | **Review Commit**               | Compare a commit to its first parent by history or SHA |
+| **Review Multiple Commits**     | Review the combined result of consecutive commits     |
 | **Change Review Scope**         | Switch scope and keep comments and viewed files        |
 | **Quick Agent Review**          | All changes + copy full context prompt in one step     |
 | **New Review**                  | Discard everything, start over                         |
