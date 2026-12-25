@@ -6,7 +6,7 @@ import * as vscode from "vscode";
 async function activateExtension(): Promise<void> {
   // The extension activates on workspaceContains:.git, but in the test
   // environment there may be no git repo. Activate it explicitly.
-  const ext = vscode.extensions.getExtension("local-reviewer.local-reviewer");
+  const ext = vscode.extensions.getExtension("seanyu4296.local-reviewer");
   if (ext && !ext.isActive) {
     await ext.activate();
   }

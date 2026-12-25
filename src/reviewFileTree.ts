@@ -32,6 +32,7 @@ export class RepoRootItem extends vscode.TreeItem {
       vscode.TreeItemCollapsibleState.Expanded,
     );
     this.tooltip = rootUri.fsPath;
+    this.description = state.diffPanel?.scopeLabel;
     this.iconPath = new vscode.ThemeIcon("repo");
     this.contextValue = "local-reviewer-repo";
   }
@@ -255,6 +256,11 @@ export class ReviewFileTreeProvider
   /** Update tree with a full map of repo states. */
   update(repoStates: Map<string, RepoReviewStateForTree>): void {
     this._repoStates = repoStates;
+    const active = this._activeStates();
+    if (this._treeView) {
+      this._treeView.description =
+        active.length === 1 ? active[0][1].diffPanel?.scopeLabel : undefined;
+    }
     this._cachedFolderNodes.clear();
     this._cachedRepoRootItems.clear();
     this._cachedFileItems.clear();
@@ -329,7 +335,7 @@ export class ReviewFileTreeProvider
     if (!state.session || !state.diffPanel) return [];
 
     const viewedFiles = new Set(state.session.viewedFiles ?? []);
-    const fileStatuses = state.session.fileStatuses ?? {};
+    const fileStatuses = state.diffPanel.parseFileStatuses();
     const commentCounts = _countComments(state.session);
 
     return state.diffPanel.openedFiles.map(
@@ -353,7 +359,7 @@ export class ReviewFileTreeProvider
     if (!state.session || !state.diffPanel) return [];
 
     const viewedFiles = new Set(state.session.viewedFiles ?? []);
-    const fileStatuses = state.session.fileStatuses ?? {};
+    const fileStatuses = state.diffPanel.parseFileStatuses();
     const commentCounts = _countComments(state.session);
 
     const folderMap = new Map<string, FileTreeItem[]>();

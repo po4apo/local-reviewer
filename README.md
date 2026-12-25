@@ -43,15 +43,19 @@ The agent implemented a feature. You review its changes and give feedback.
 ```
 Start Review
   → Dropdown: pick what to diff
-      "All changes"       everything vs main/master
+      "All changes"       merge base to HEAD
       "Staged changes"    only git add-ed files
       "Uncommitted"       working tree vs HEAD
-      "Pick a commit"     one specific commit
-      "Pick a base branch" diff vs another branch
+      "Pick a commit"     HEAD history or SHA
+      "Pick a base branch" local or remote branch
   → First diff editor opens, file list appears in sidebar
 Click any line → type comment → Save Comment
 Submit Review → paste prompt into agent chat → agent applies feedback
 ```
+
+Set `localReviewer.baseBranch` per workspace folder to a local or remote branch such as `origin/develop`. Automatic selection prefers a differently named upstream, then `origin/develop`, the remote default and common base branches. **Review Commit** also works without a base. The picker shows up to 100 commits per section.
+
+Use **Review Multiple Commits** from the sidebar or **Change Review Scope**. Mark two or more adjacent entries with Space and press Enter. The picker follows the first parent of each merge, newest first, for up to 100 commits. A gap reopens the picker with your selections intact. The diff compares the parent of the oldest selected commit with the newest selected commit. Changes that cancel each other disappear. Reopening the session uses the saved revisions even after HEAD moves.
 
 ### 2. AI agent reviews your code — one command
 
@@ -77,7 +81,7 @@ Extension auto-restores your session on startup. All comment threads re-appear.
 ### 5. Start fresh
 
 ```
-New Review → confirm → pick new diff → clean slate
+New Review → pick new diff → confirm → clean slate
 ```
 
 ---
@@ -87,6 +91,9 @@ New Review → confirm → pick new diff → clean slate
 | Command                         | What it does                                           |
 | ------------------------------- | ------------------------------------------------------ |
 | **Start Review**                | Pick diff scope, open first diff editor + sidebar      |
+| **Review Commit**               | Compare a commit to its first parent by history or SHA |
+| **Review Multiple Commits**     | Review the combined result of consecutive commits     |
+| **Change Review Scope**         | Switch scope and keep comments and viewed files        |
 | **Quick Agent Review**          | All changes + copy full context prompt in one step     |
 | **New Review**                  | Discard everything, start over                         |
 | **Show Changed Files**          | Focus the sidebar file tree                            |

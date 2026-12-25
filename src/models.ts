@@ -6,6 +6,11 @@ export type ReviewScope =
   | { readonly kind: "staged" }
   | { readonly kind: "uncommitted" }
   | { readonly kind: "commit"; readonly sha: string; readonly label: string }
+  | {
+      readonly kind: "commits";
+      readonly shas: readonly string[];
+      readonly base: string;
+    }
   | { readonly kind: "base_branch"; readonly branch: string };
 
 /** A reply in a comment thread — either from the reviewer or the AI agent */
